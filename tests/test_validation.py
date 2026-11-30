@@ -214,9 +214,9 @@ class TestVaccinationValidation:
 
 
 class TestHealthNoteValidation:
-    """HealthNote text is required and has max 300 chars."""
+    """HealthNote needs text, photo, or reminder; text max 300 chars."""
 
-    def test_missing_text_rejected(self, client):
+    def test_empty_note_rejected(self, client):
         pet = make_pet(client, HEADERS_A)
         r_record = client.post(
             f"/api/v1/pets/{pet['id']}/medical-records",
@@ -230,6 +230,23 @@ class TestHealthNoteValidation:
             headers=HEADERS_A,
         )
         assert r.status_code == 422
+
+    def test_photo_only_note_accepted(self, client):
+        pet = make_pet(client, HEADERS_A)
+        r_record = client.post(
+            f"/api/v1/pets/{pet['id']}/medical-records",
+            json={"title": "Allergy"},
+            headers=HEADERS_A,
+        )
+        record_id = r_record.json()["id"]
+        r = client.post(
+            f"/api/v1/pets/{pet['id']}/medical-records/{record_id}/notes",
+            json={"text": "", "photo_url": "https://example.com/note.jpg"},
+            headers=HEADERS_A,
+        )
+        assert r.status_code == 201
+        assert r.json()["text"] == ""
+        assert r.json()["photo_url"] == "https://example.com/note.jpg"
 
     def test_text_over_300_chars_rejected(self, client):
         pet = make_pet(client, HEADERS_A)

@@ -11,7 +11,7 @@ HealthNote can optionally carry:
 
 MedicalRecord.status flows in one direction only: active → resolved.
 """
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from typing import Optional
 from datetime import datetime
 
@@ -21,9 +21,17 @@ from datetime import datetime
 # ---------------------------------------------------------------------------
 
 class HealthNoteCreate(BaseModel):
-    text: str = Field(..., max_length=300)
+    """At least one of text, photo_url, or linked_reminder_id must be present."""
+    text: str = Field("", max_length=300)
     photo_url: Optional[str] = None
     linked_reminder_id: Optional[str] = None     # must belong to same pet
+
+    @model_validator(mode="after")
+    def require_content(self):
+        self.text = (self.text or "").strip()
+        if not self.text and not self.photo_url and not self.linked_reminder_id:
+            raise ValueError("note needs text, photo, or reminder")
+        return self
 
 
 class HealthNoteUpdate(BaseModel):
