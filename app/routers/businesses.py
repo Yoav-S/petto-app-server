@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import math
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from bson import ObjectId
@@ -45,6 +45,13 @@ from app.models.business import (
     CATEGORIES,
     AdminApprove,
     AdminCreate,
+    AdminOverview,
+    AdminOverviewAttention,
+    AdminOverviewDirectory,
+    AdminOverviewEngagement,
+    AdminOverviewPeople,
+    AdminOverviewQueueItem,
+    AdminOverviewReportItem,
     AnalyticsDirectoryItem,
     AnalyticsDirectoryLocation,
     AnalyticsEventIn,
@@ -2252,6 +2259,165 @@ def _page_match(status: str | None, category: str | None, q: str | None, ownersh
     if len(clauses) == 1:
         return clauses[0]
     return {"$and": clauses}
+
+
+@router.get("/admin/overview", response_model=AdminOverview)
+async def admin_overview(
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Whole-app snapshot for Ragly admins: queue, people, directory, and recent engagement."""
+    _require_admin(current_user)
+    now = datetime.now(timezone.utc)
+    week_ago = now - timedelta(days=7)
+    week_day = week_ago.date().isoformat()
+
+    status_rows = await db.businesses.aggregate(
+        [{"$group": {"_id": "$status", "n": {"$sum": 1}}}]
+    ).to_list(None)
+    by_status = {str(row.get("_id") or ""): int(row.get("n") or 0) for row in status_rows}
+    businesses_total = sum(by_status.values())
+
+    pending_businesses = int(by_status.get("pending_review", 0))
+    waiting_branches = await db.business_locations.find(
+        {"$or": [{"status": "pending_review"}, {"services.status": "pending_review"}]},
+        {"business_id": 1, "address": 1, "city": 1, "submitted_at": 1, "updated_at": 1, "status": 1},
+    ).to_list(None)
+    branches_pending = len(waiting_branches)
+
+    owner_rows = await db.business_members.find({"role": "owner"}, {"business_id": 1}).to_list(None)
+    owned_ids = {
+        str(row.get("business_id"))
+        for row in owner_rows
+        if row.get("business_id")
+    }
+    published_rows = await db.businesses.find(
+        {"status": "published"},
+        {"_id": 1},
+    ).to_list(None)
+    unowned_published = sum(1 for row in published_rows if str(row["_id"]) not in owned_ids)
+
+    pet_uids = [
+        uid
+        for uid in await db.pets.distinct("user_id", {"user_id": {"$exists": True, "$nin": [None, ""]}})
+        if isinstance(uid, str) and uid.strip()
+    ]
+
+    engagement_rows = await db.analytics_hours.aggregate(
+        [
+            {"$match": {"day": {"$gte": week_day}}},
+            {
+                "$group": {
+                    "_id": None,
+                    "impressions": {"$sum": "$impressions"},
+                    "views": {"$sum": "$views"},
+                    "calls": {"$sum": "$calls"},
+                    "directions": {"$sum": "$directions"},
+                    "website": {"$sum": "$website"},
+                }
+            },
+        ]
+    ).to_list(None)
+    engagement = engagement_rows[0] if engagement_rows else {}
+
+    # Oldest waiting items for the action list (business first, then extra branches).
+    waiting_business_ids = sorted(
+        {
+            str(row.get("business_id"))
+            for row in waiting_branches
+            if row.get("business_id") and ObjectId.is_valid(str(row.get("business_id")))
+        }
+    )
+    waiting_business_docs = {
+        str(doc["_id"]): doc
+        for doc in (
+            await db.businesses.find(
+                {"_id": {"$in": [ObjectId(item) for item in waiting_business_ids]}},
+                {"name": 1, "city": 1, "status": 1, "submitted_at": 1, "updated_at": 1},
+            ).to_list(None)
+            if waiting_business_ids
+            else []
+        )
+    }
+    queue_items: list[AdminOverviewQueueItem] = []
+    for business_id, business in waiting_business_docs.items():
+        branch_rows = [row for row in waiting_branches if str(row.get("business_id")) == business_id]
+        earliest = min(
+            (
+                row.get("submitted_at") or row.get("updated_at")
+                for row in branch_rows
+                if row.get("submitted_at") or row.get("updated_at")
+            ),
+            default=business.get("submitted_at") or business.get("updated_at"),
+        )
+        kind = "business" if docs.business_status(business) != "published" else "branch"
+        city = str(business.get("city") or "")
+        if not city and branch_rows:
+            city = str(branch_rows[0].get("city") or "")
+        queue_items.append(
+            AdminOverviewQueueItem(
+                business_id=business_id,
+                name=str(business.get("name") or "").strip() or "—",
+                kind=kind,
+                city=city.strip(),
+                waiting_since=docs.utc(earliest) if earliest else None,
+            )
+        )
+    queue_items.sort(
+        key=lambda item: item.waiting_since or datetime.max.replace(tzinfo=timezone.utc)
+    )
+
+    report_rows = await db.review_reports.find({}).sort("created_at", -1).limit(5).to_list(None)
+    recent_reports = [
+        AdminOverviewReportItem(
+            id=str(row["_id"]),
+            business_id=str(row.get("business_id") or ""),
+            business_name=str(row.get("business_name") or "").strip() or "—",
+            reason=str(row.get("reason_label") or row.get("reason") or "").strip() or "—",
+            created_at=docs.utc(row.get("created_at")) or now,
+        )
+        for row in report_rows
+        if row.get("_id")
+    ]
+
+    return AdminOverview(
+        generated_at=now,
+        attention=AdminOverviewAttention(
+            businesses_pending=pending_businesses,
+            branches_pending=branches_pending,
+            review_reports_7d=await db.review_reports.count_documents({"created_at": {"$gte": week_ago}}),
+            invitations_pending=await db.business_invitations.count_documents({"status": "pending"}),
+        ),
+        people=AdminOverviewPeople(
+            users_total=await db.users.count_documents({}),
+            users_new_7d=await db.users.count_documents({"created_at": {"$gte": week_ago}}),
+            users_active_7d=await db.users.count_documents({"last_login_at": {"$gte": week_ago}}),
+            users_with_pets=await db.users.count_documents({"firebase_uid": {"$in": pet_uids}}) if pet_uids else 0,
+            users_premium=await db.users.count_documents({"subscription.plan": "premium"}),
+            pets_total=await db.pets.count_documents({}),
+        ),
+        directory=AdminOverviewDirectory(
+            businesses_total=businesses_total,
+            businesses_published=int(by_status.get("published", 0)),
+            businesses_draft=int(by_status.get("draft", 0)),
+            businesses_rejected=int(by_status.get("rejected", 0)),
+            businesses_suspended=int(by_status.get("suspended", 0)),
+            branches_published=await db.business_locations.count_documents({"status": "published"}),
+            unowned_published=unowned_published,
+        ),
+        engagement=AdminOverviewEngagement(
+            days=7,
+            impressions=int(engagement.get("impressions") or 0),
+            views=int(engagement.get("views") or 0),
+            calls=int(engagement.get("calls") or 0),
+            directions=int(engagement.get("directions") or 0),
+            website=int(engagement.get("website") or 0),
+            reviews_total=await db.business_reviews.count_documents({}),
+            reviews_7d=await db.business_reviews.count_documents({"created_at": {"$gte": week_ago}}),
+        ),
+        queue=queue_items[:8],
+        recent_reports=recent_reports,
+    )
 
 
 @router.get("/admin/businesses/summary", response_model=BusinessCounts)

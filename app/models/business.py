@@ -736,3 +736,68 @@ class BusinessSession(BaseModel):
     invitations: list[InvitationOut] = Field(default_factory=list)
     notices: list[EventOut] = Field(default_factory=list)
     locale: Locale = "en"
+
+
+class AdminOverviewAttention(BaseModel):
+    businesses_pending: int = 0
+    branches_pending: int = 0
+    review_reports_7d: int = 0
+    invitations_pending: int = 0
+
+
+class AdminOverviewPeople(BaseModel):
+    users_total: int = 0
+    users_new_7d: int = 0
+    users_active_7d: int = 0
+    users_with_pets: int = 0
+    users_premium: int = 0
+    pets_total: int = 0
+
+
+class AdminOverviewDirectory(BaseModel):
+    businesses_total: int = 0
+    businesses_published: int = 0
+    businesses_draft: int = 0
+    businesses_rejected: int = 0
+    businesses_suspended: int = 0
+    branches_published: int = 0
+    unowned_published: int = 0
+
+
+class AdminOverviewEngagement(BaseModel):
+    days: int = 7
+    impressions: int = 0
+    views: int = 0
+    calls: int = 0
+    directions: int = 0
+    website: int = 0
+    reviews_total: int = 0
+    reviews_7d: int = 0
+
+
+class AdminOverviewQueueItem(BaseModel):
+    business_id: str
+    name: str
+    kind: Literal["business", "branch"] = "business"
+    city: str = ""
+    waiting_since: Optional[datetime] = None
+
+
+class AdminOverviewReportItem(BaseModel):
+    id: str
+    business_id: str
+    business_name: str
+    reason: str
+    created_at: datetime
+
+
+class AdminOverview(BaseModel):
+    """Whole-app snapshot for Ragly admins — not a single-business owner dashboard."""
+
+    generated_at: datetime
+    attention: AdminOverviewAttention
+    people: AdminOverviewPeople
+    directory: AdminOverviewDirectory
+    engagement: AdminOverviewEngagement
+    queue: list[AdminOverviewQueueItem] = Field(default_factory=list)
+    recent_reports: list[AdminOverviewReportItem] = Field(default_factory=list)
