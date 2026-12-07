@@ -103,6 +103,7 @@ async def log_requests(request: Request, call_next):
 PREFIX = "/api/v1"
 app.include_router(auth.router, prefix=PREFIX)
 app.include_router(users.router, prefix=PREFIX)
+app.include_router(users.admin_router, prefix=PREFIX)
 app.include_router(pets.router, prefix=PREFIX)
 app.include_router(vaccinations.router, prefix=PREFIX)
 app.include_router(medical_records.router, prefix=PREFIX)

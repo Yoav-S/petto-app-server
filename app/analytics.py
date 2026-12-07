@@ -41,7 +41,7 @@ _ACTIONS = {
     "instagram": "instagram",
 }
 _DEDUPE_SECONDS = 20 * 60
-_RANGE_MAX = 90
+_RANGE_MAX = 366
 
 
 def _zone(name: str | None) -> ZoneInfo:

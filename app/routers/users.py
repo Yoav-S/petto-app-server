@@ -1,15 +1,17 @@
 """
-users.py — /users/me endpoints.
+users.py — /users/me endpoints + admin user directory.
 
 POST /users/me  — upsert user on login (idempotent), update last_login_at
 GET  /users/me  — return current user profile
+GET  /admin/users/* — Ragly admin directory (account fields only)
 """
 import logging
+import re
 
-from typing import Optional
+from typing import Literal, Optional
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ValidationError
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from datetime import datetime, timezone
@@ -17,11 +19,16 @@ from datetime import datetime, timezone
 from firebase_admin import auth as firebase_auth
 from firebase_admin.auth import EmailAlreadyExistsError, UserNotFoundError
 
+from app.core.config import settings
 from app.core.database import get_database
 from app.core.firebase import delete_auth_user, delete_user_storage_files
 from app.core.utils import doc_to_dict
 from app.middleware.auth import get_current_user
 from app.models.user import (
+    AdminUserCounts,
+    AdminUserMembership,
+    AdminUserOut,
+    AdminUserPage,
     EmailChangeConfirm,
     EmailChangeRequest,
     OnboardingProgress,
@@ -38,6 +45,14 @@ from app.core.errors import ErrorCode, raise_api_error
 logger = logging.getLogger("petto")
 
 router = APIRouter(prefix="/users", tags=["users"])
+admin_router = APIRouter(tags=["admin-users"])
+
+
+def _require_admin(current_user: dict) -> str:
+    email = (current_user.get("email") or "").strip().lower()
+    if not settings.is_ragly_admin(email):
+        raise_api_error(403, ErrorCode.UNAUTHORIZED)
+    return email
 
 
 def _infer_auth_provider(decoded_token: dict) -> str:
@@ -442,3 +457,204 @@ async def delete_me(
         raise_api_error(500, ErrorCode.GENERIC)
 
     return None
+
+
+def _escape_regex(text: str) -> str:
+    return re.escape(text.strip())
+
+
+async def _team_uids(db: AsyncIOMotorDatabase) -> list[str]:
+    rows = await db.business_members.distinct(
+        "user_id",
+        {"user_id": {"$exists": True, "$nin": [None, ""]}},
+    )
+    return [str(uid) for uid in rows if isinstance(uid, str) and uid.strip()]
+
+
+async def _pet_uids(db: AsyncIOMotorDatabase) -> list[str]:
+    rows = await db.pets.distinct(
+        "user_id",
+        {"user_id": {"$exists": True, "$nin": [None, ""]}},
+    )
+    return [str(uid) for uid in rows if isinstance(uid, str) and uid.strip()]
+
+
+async def _admin_user_match(
+    db: AsyncIOMotorDatabase,
+    *,
+    q: str | None,
+    segment: str,
+    provider: str,
+) -> dict:
+    match: dict = {}
+    clauses: list[dict] = []
+    needle = (q or "").strip()
+    if needle:
+        pattern = _escape_regex(needle)
+        clauses.append(
+            {
+                "$or": [
+                    {"email": {"$regex": pattern, "$options": "i"}},
+                    {"name": {"$regex": pattern, "$options": "i"}},
+                    {"phone": {"$regex": pattern, "$options": "i"}},
+                ]
+            }
+        )
+    if provider in ("email", "google"):
+        match["auth_provider"] = provider
+    if segment == "pets":
+        match["firebase_uid"] = {"$in": await _pet_uids(db)}
+    elif segment == "team":
+        match["firebase_uid"] = {"$in": await _team_uids(db)}
+    elif segment == "premium":
+        match["subscription.plan"] = "premium"
+    elif segment == "unverified":
+        match["email_verified"] = False
+        match["auth_provider"] = "email"
+    elif segment == "admins":
+        emails = sorted(settings.ragly_admin_emails)
+        match["email"] = {"$in": emails}
+    if clauses:
+        if match:
+            clauses.append(match)
+            return {"$and": clauses}
+        return clauses[0] if len(clauses) == 1 else {"$and": clauses}
+    return match
+
+
+async def _decorate_admin_users(
+    db: AsyncIOMotorDatabase,
+    rows: list[dict],
+) -> list[AdminUserOut]:
+    uids = [str(row.get("firebase_uid") or "") for row in rows if row.get("firebase_uid")]
+    uids = [uid for uid in uids if uid]
+    pet_counts: dict[str, int] = {uid: 0 for uid in uids}
+    if uids:
+        pet_rows = await db.pets.aggregate(
+            [
+                {"$match": {"user_id": {"$in": uids}}},
+                {"$group": {"_id": "$user_id", "n": {"$sum": 1}}},
+            ]
+        ).to_list(None)
+        for row in pet_rows:
+            key = str(row.get("_id") or "")
+            if key:
+                pet_counts[key] = int(row.get("n") or 0)
+
+    memberships_by_uid: dict[str, list[AdminUserMembership]] = {uid: [] for uid in uids}
+    if uids:
+        member_rows = await db.business_members.find(
+            {"user_id": {"$in": uids}},
+            {"user_id": 1, "business_id": 1, "role": 1},
+        ).to_list(None)
+        business_ids: list[ObjectId] = []
+        for row in member_rows:
+            business_id = str(row.get("business_id") or "")
+            if ObjectId.is_valid(business_id):
+                business_ids.append(ObjectId(business_id))
+        names: dict[str, str] = {}
+        if business_ids:
+            businesses = await db.businesses.find(
+                {"_id": {"$in": business_ids}},
+                {"name": 1},
+            ).to_list(None)
+            for business in businesses:
+                names[str(business["_id"])] = str(business.get("name") or "").strip() or "—"
+        for row in member_rows:
+            uid = str(row.get("user_id") or "")
+            business_id = str(row.get("business_id") or "")
+            if not uid or not business_id:
+                continue
+            memberships_by_uid.setdefault(uid, []).append(
+                AdminUserMembership(
+                    business_id=business_id,
+                    business_name=names.get(business_id, "—"),
+                    role=str(row.get("role") or "member"),
+                )
+            )
+
+    out: list[AdminUserOut] = []
+    for row in rows:
+        data = doc_to_dict(row)
+        uid = str(row.get("firebase_uid") or "")
+        email = str(data.get("email") or "").strip().lower()
+        plan = normalize_subscription(row.get("subscription") if isinstance(row.get("subscription"), dict) else None).get(
+            "plan",
+            "free",
+        )
+        provider = data.get("auth_provider") or row.get("auth_provider") or "email"
+        if provider not in ("email", "google"):
+            provider = "email"
+        created_at = data.get("created_at") or row.get("created_at") or datetime.now(timezone.utc)
+        last_login = data.get("last_login_at") or row.get("last_login_at")
+        out.append(
+            AdminUserOut(
+                id=str(data.get("id") or row.get("_id") or ""),
+                email=email or "—",
+                name=_account_name(row),
+                phone=_optional_text(row, "phone"),
+                photo_url=_optional_text(row, "photo_url"),
+                auth_provider=provider,
+                email_verified=bool(data.get("email_verified", False)),
+                created_at=created_at,
+                last_login_at=last_login,
+                plan=plan if plan in ("free", "premium") else "free",
+                is_ragly_admin=settings.is_ragly_admin(email),
+                pet_count=pet_counts.get(uid, 0),
+                memberships=memberships_by_uid.get(uid, []),
+            )
+        )
+    return out
+
+
+@admin_router.get("/admin/users/summary", response_model=AdminUserCounts)
+async def admin_users_summary(
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """High-level account counts for the admin Users tab."""
+    _require_admin(current_user)
+    pet_uids = await _pet_uids(db)
+    team_uids = await _team_uids(db)
+    total = await db.users.count_documents({})
+    with_pets = await db.users.count_documents({"firebase_uid": {"$in": pet_uids}}) if pet_uids else 0
+    on_team = await db.users.count_documents({"firebase_uid": {"$in": team_uids}}) if team_uids else 0
+    premium = await db.users.count_documents({"subscription.plan": "premium"})
+    unverified = await db.users.count_documents({"auth_provider": "email", "email_verified": False})
+    return AdminUserCounts(
+        total=total,
+        with_pets=with_pets,
+        on_team=on_team,
+        premium=premium,
+        unverified=unverified,
+    )
+
+
+@admin_router.get("/admin/users/page", response_model=AdminUserPage)
+async def admin_users_page(
+    limit: int = Query(default=20, ge=1, le=50),
+    skip: int = Query(default=0, ge=0),
+    q: str | None = None,
+    segment: Literal["all", "pets", "team", "premium", "unverified", "admins"] = "all",
+    provider: Literal["all", "email", "google"] = "all",
+    sort: Literal["recent", "created", "name"] = "recent",
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Paginated account directory. Account + role counts only — no medical data."""
+    _require_admin(current_user)
+    match = await _admin_user_match(db, q=q, segment=segment, provider=provider)
+    if sort == "name":
+        sort_spec = [("name", 1), ("email", 1), ("_id", 1)]
+    elif sort == "created":
+        sort_spec = [("created_at", -1), ("_id", -1)]
+    else:
+        sort_spec = [("last_login_at", -1), ("created_at", -1), ("_id", -1)]
+    rows = await db.users.find(match).sort(sort_spec).skip(skip).limit(limit + 1).to_list(None)
+    has_more = len(rows) > limit
+    total = await db.users.count_documents(match)
+    return AdminUserPage(
+        items=await _decorate_admin_users(db, rows[:limit]),
+        total=total,
+        has_more=has_more,
+    )

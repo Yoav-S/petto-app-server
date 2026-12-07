@@ -748,7 +748,8 @@ async def _place_reviews(
     hide_blocked: bool = True,
 ) -> list[PlaceReview]:
     """Newest reviews first. `cursor` is the last id from the previous page.
-    Reviews by people this user blocked are left out."""
+    Reviews by people this user blocked are left out.
+    A rating with no written comment is still a list item (name and score only)."""
     query: dict = {"business_id": business_id}
     if hide_blocked and uid:
         rows = await db.user_blocks.find({"user_id": uid}, {"blocked_uid": 1}).to_list(None)
@@ -903,7 +904,7 @@ async def record_place_analytics(
 async def get_place_analytics(
     business_id: str,
     location_id: str | None = Query(None, min_length=1),
-    days: int = Query(30, ge=1, le=90),
+    days: int = Query(30, ge=1, le=366),
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
@@ -920,7 +921,7 @@ async def get_place_analytics(
 
 @router.get("/admin/analytics/overview", response_model=ListingAnalytics)
 async def admin_analytics_overview(
-    days: int = Query(30, ge=1, le=90),
+    days: int = Query(30, ge=1, le=366),
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):

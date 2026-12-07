@@ -11,7 +11,7 @@ from datetime import datetime
 OnboardingStep = Literal["name", "type", "photo", "birth"]
 PetKind = Literal["dog", "cat"]
 
-from app.models.subscription import SubscriptionOut
+from app.models.subscription import PlanName, SubscriptionOut
 
 
 AuthProvider = Literal["email", "google"]
@@ -148,3 +148,43 @@ class UserOut(BaseModel):
     # Absent once the first pet exists. New accounts resume this step.
     onboarding: Optional[OnboardingProgress] = None
     subscription: SubscriptionOut = SubscriptionOut()
+
+
+class AdminUserMembership(BaseModel):
+    """Business team role visible to Ragly admins. No owner PII beyond the listing name."""
+
+    business_id: str
+    business_name: str
+    role: str
+
+
+class AdminUserOut(BaseModel):
+    """Account fields admins may see for support — no medical, pets detail, or visitor data."""
+
+    id: str
+    email: str
+    name: Optional[str] = None
+    phone: Optional[str] = None
+    photo_url: Optional[str] = None
+    auth_provider: AuthProvider
+    email_verified: bool
+    created_at: datetime
+    last_login_at: Optional[datetime] = None
+    plan: PlanName = "free"
+    is_ragly_admin: bool = False
+    pet_count: int = 0
+    memberships: list[AdminUserMembership] = Field(default_factory=list)
+
+
+class AdminUserCounts(BaseModel):
+    total: int = 0
+    with_pets: int = 0
+    on_team: int = 0
+    premium: int = 0
+    unverified: int = 0
+
+
+class AdminUserPage(BaseModel):
+    items: list[AdminUserOut]
+    total: int
+    has_more: bool
