@@ -12,7 +12,7 @@ Every test follows the same pattern:
   - Expected: 404 (not 403 — we don't reveal the resource exists)
 """
 import pytest
-from tests.conftest import HEADERS_A, HEADERS_B, make_pet, make_reminder, make_medical_record
+from tests.conftest import HEADERS_A, HEADERS_B, make_pet, make_reminder, make_journal
 
 
 class TestPetOwnership:
@@ -94,21 +94,21 @@ class TestVaccinationOwnership:
         assert r.status_code == 404
 
 
-class TestMedicalRecordOwnership:
-    """User B cannot access User A's health conditions."""
+class TestJournalOwnership:
+    """User B cannot access User A's journals."""
 
-    def test_user_b_cannot_list_user_a_records(self, client):
+    def test_user_b_cannot_list_user_a_journals(self, client):
         pet = make_pet(client, HEADERS_A)
         r = client.get(
-            f"/api/v1/pets/{pet['id']}/medical-records", headers=HEADERS_B
+            f"/api/v1/pets/{pet['id']}/journals", headers=HEADERS_B
         )
         assert r.status_code == 404
 
-    def test_user_b_cannot_add_note_to_user_a_record(self, client):
+    def test_user_b_cannot_add_note_to_user_a_journal(self, client):
         pet = make_pet(client, HEADERS_A)
-        record = make_medical_record(client, pet["id"], HEADERS_A)
+        journal = make_journal(client, pet["id"], HEADERS_A)
         r = client.post(
-            f"/api/v1/pets/{pet['id']}/medical-records/{record['id']}/notes",
+            f"/api/v1/pets/{pet['id']}/journals/{journal['id']}/notes",
             json={"text": "Injected note"},
             headers=HEADERS_B,
         )

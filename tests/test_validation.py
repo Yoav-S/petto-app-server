@@ -213,19 +213,19 @@ class TestVaccinationValidation:
         assert r.status_code == 422
 
 
-class TestHealthNoteValidation:
-    """HealthNote needs text, photo, or reminder; text max 300 chars."""
+class TestJournalNoteValidation:
+    """JournalNote needs text, photo, or reminder; text max 300 chars."""
 
     def test_empty_note_rejected(self, client):
         pet = make_pet(client, HEADERS_A)
         r_record = client.post(
-            f"/api/v1/pets/{pet['id']}/medical-records",
+            f"/api/v1/pets/{pet['id']}/journals",
             json={"title": "Allergy"},
             headers=HEADERS_A,
         )
         record_id = r_record.json()["id"]
         r = client.post(
-            f"/api/v1/pets/{pet['id']}/medical-records/{record_id}/notes",
+            f"/api/v1/pets/{pet['id']}/journals/{record_id}/notes",
             json={},
             headers=HEADERS_A,
         )
@@ -234,13 +234,13 @@ class TestHealthNoteValidation:
     def test_photo_only_note_accepted(self, client):
         pet = make_pet(client, HEADERS_A)
         r_record = client.post(
-            f"/api/v1/pets/{pet['id']}/medical-records",
+            f"/api/v1/pets/{pet['id']}/journals",
             json={"title": "Allergy"},
             headers=HEADERS_A,
         )
         record_id = r_record.json()["id"]
         r = client.post(
-            f"/api/v1/pets/{pet['id']}/medical-records/{record_id}/notes",
+            f"/api/v1/pets/{pet['id']}/journals/{record_id}/notes",
             json={"text": "", "photo_url": "https://example.com/note.jpg"},
             headers=HEADERS_A,
         )
@@ -251,32 +251,32 @@ class TestHealthNoteValidation:
     def test_text_over_300_chars_rejected(self, client):
         pet = make_pet(client, HEADERS_A)
         r_record = client.post(
-            f"/api/v1/pets/{pet['id']}/medical-records",
+            f"/api/v1/pets/{pet['id']}/journals",
             json={"title": "Allergy"},
             headers=HEADERS_A,
         )
         record_id = r_record.json()["id"]
         r = client.post(
-            f"/api/v1/pets/{pet['id']}/medical-records/{record_id}/notes",
+            f"/api/v1/pets/{pet['id']}/journals/{record_id}/notes",
             json={"text": "x" * 301},
             headers=HEADERS_A,
         )
         assert r.status_code == 422
 
 
-class TestMedicalRecordStatusValidation:
+class TestJournalStatusValidation:
     """Status PATCH accepts active ↔ resolved."""
 
     def test_invalid_status_value_rejected(self, client):
         pet = make_pet(client, HEADERS_A)
         r_record = client.post(
-            f"/api/v1/pets/{pet['id']}/medical-records",
+            f"/api/v1/pets/{pet['id']}/journals",
             json={"title": "Allergy"},
             headers=HEADERS_A,
         )
         record_id = r_record.json()["id"]
         r = client.patch(
-            f"/api/v1/pets/{pet['id']}/medical-records/{record_id}/status",
+            f"/api/v1/pets/{pet['id']}/journals/{record_id}/status",
             json={"status": "pending"},
             headers=HEADERS_A,
         )
@@ -285,18 +285,18 @@ class TestMedicalRecordStatusValidation:
     def test_reopen_resolved_record(self, client):
         pet = make_pet(client, HEADERS_A)
         r_record = client.post(
-            f"/api/v1/pets/{pet['id']}/medical-records",
+            f"/api/v1/pets/{pet['id']}/journals",
             json={"title": "Allergy"},
             headers=HEADERS_A,
         )
         record_id = r_record.json()["id"]
         client.patch(
-            f"/api/v1/pets/{pet['id']}/medical-records/{record_id}/status",
+            f"/api/v1/pets/{pet['id']}/journals/{record_id}/status",
             json={"status": "resolved"},
             headers=HEADERS_A,
         )
         r = client.patch(
-            f"/api/v1/pets/{pet['id']}/medical-records/{record_id}/status",
+            f"/api/v1/pets/{pet['id']}/journals/{record_id}/status",
             json={"status": "active"},
             headers=HEADERS_A,
         )
@@ -306,13 +306,13 @@ class TestMedicalRecordStatusValidation:
     def test_reopening_active_record_rejected(self, client):
         pet = make_pet(client, HEADERS_A)
         r_record = client.post(
-            f"/api/v1/pets/{pet['id']}/medical-records",
+            f"/api/v1/pets/{pet['id']}/journals",
             json={"title": "Allergy"},
             headers=HEADERS_A,
         )
         record_id = r_record.json()["id"]
         r = client.patch(
-            f"/api/v1/pets/{pet['id']}/medical-records/{record_id}/status",
+            f"/api/v1/pets/{pet['id']}/journals/{record_id}/status",
             json={"status": "active"},
             headers=HEADERS_A,
         )
@@ -321,20 +321,20 @@ class TestMedicalRecordStatusValidation:
     def test_resolving_already_resolved_record_rejected(self, client):
         pet = make_pet(client, HEADERS_A)
         r_record = client.post(
-            f"/api/v1/pets/{pet['id']}/medical-records",
+            f"/api/v1/pets/{pet['id']}/journals",
             json={"title": "Allergy"},
             headers=HEADERS_A,
         )
         record_id = r_record.json()["id"]
         # First resolve
         client.patch(
-            f"/api/v1/pets/{pet['id']}/medical-records/{record_id}/status",
+            f"/api/v1/pets/{pet['id']}/journals/{record_id}/status",
             json={"status": "resolved"},
             headers=HEADERS_A,
         )
         # Second resolve attempt
         r = client.patch(
-            f"/api/v1/pets/{pet['id']}/medical-records/{record_id}/status",
+            f"/api/v1/pets/{pet['id']}/journals/{record_id}/status",
             json={"status": "resolved"},
             headers=HEADERS_A,
         )

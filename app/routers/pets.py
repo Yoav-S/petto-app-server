@@ -5,7 +5,7 @@ Ownership rule: every pet belongs to exactly one Firebase UID.
 All reads filter by user_id = current_user["uid"].
 
 DELETE cascades — removing a pet removes all child data:
-  vaccinations, medical_records, health_notes, reminders.
+  vaccinations, journals, journal_notes, reminders.
 """
 from fastapi import APIRouter, Depends
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -146,7 +146,7 @@ async def delete_pet(
 ):
     """
     Delete a pet and ALL its child data.
-    Cascade order: health_notes → medical_records → vaccinations → reminders → pet.
+    Cascade order: journal_notes → journals → vaccinations → reminders → pet.
     Returns 204 No Content on success.
     """
     await validate_pet_ownership(pet_id, current_user["uid"], db)
@@ -156,19 +156,19 @@ async def delete_pet(
     if pet_count <= 1:
         raise_api_error(409, ErrorCode.CANNOT_DELETE_LAST_PET)
 
-    # Cascade: delete health_notes for all medical_records of this pet
-    medical_record_ids = [
+    # Cascade: delete journal_notes for all journals of this pet
+    journal_ids = [
         str(doc["_id"])
-        async for doc in db.medical_records.find(
+        async for doc in db.journals.find(
             {"pet_id": pet_id}, {"_id": 1}
         )
     ]
-    if medical_record_ids:
-        await db.health_notes.delete_many(
-            {"medical_record_id": {"$in": medical_record_ids}}
+    if journal_ids:
+        await db.journal_notes.delete_many(
+            {"journal_id": {"$in": journal_ids}}
         )
 
-    await db.medical_records.delete_many({"pet_id": pet_id})
+    await db.journals.delete_many({"pet_id": pet_id})
     await db.vaccinations.delete_many({"pet_id": pet_id})
     await db.reminders.delete_many({"pet_id": pet_id})
     await db.pets.delete_one({"_id": ObjectId(pet_id)})

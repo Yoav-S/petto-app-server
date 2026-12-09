@@ -9,7 +9,7 @@ Tab filtering (server-rules §3.3, screen analysis):
 Status returned in API responses is server-computed (see utils.compute_reminder_status).
 Status stored in DB is: "scheduled" | "completed" | "missed".
 
-Deleting a reminder does NOT delete linked HealthNotes — the note keeps
+Deleting a reminder does NOT delete linked JournalNotes — the note keeps
 the linked_reminder_id as a historical reference (the reminder display
 will simply not resolve). This is intentional: notes are the primary record.
 """
@@ -490,7 +490,7 @@ async def delete_reminder(
 ):
     """
     Delete a reminder.
-    HealthNotes with linked_reminder_id pointing to this reminder
+    JournalNotes with linked_reminder_id pointing to this reminder
     are NOT modified — the reference becomes a stale historical link.
     """
     await validate_pet_ownership(pet_id, current_user["uid"], db)

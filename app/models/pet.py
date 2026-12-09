@@ -2,7 +2,7 @@
 pet.py — Pydantic models for the Pet entity.
 
 Pet is the root of the ownership chain:
-  User → Pet → (Vaccinations, MedicalRecords, Reminders)
+  User → Pet → (Vaccinations, Journals, Reminders)
 
 All optional fields map directly to what the user fills in on the
 Pet Profile screen. photo_url is a Firebase Storage URL; the server

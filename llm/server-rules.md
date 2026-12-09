@@ -64,7 +64,7 @@ Vaccinations
 - note
 - created_at
 
-MedicalRecords
+Journals
 - id
 - pet_id
 - type
@@ -119,10 +119,10 @@ IF type = "Vaccination"
 → create Vaccination record
 
 IF type = "Vet Visit"
-→ create MedicalRecord
+→ create Journal
 
 IF type = "Medication" OR "Treatment"
-→ create MedicalRecord
+→ create Journal
 
 This must happen automatically.
 
@@ -214,7 +214,7 @@ Reject invalid data.
 
 Default sorting:
 - Vaccinations → newest first
-- MedicalRecords → newest first
+- Journals → newest first
 - Notes → newest first
 - Reminders → Today, Scheduled, Missed, Completed
 

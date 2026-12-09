@@ -409,7 +409,7 @@ async def delete_me(
 
     Removal order (data first, auth last so a failure never strands the user
     with an un-loginable account and lingering data):
-      1. health_notes -> medical_records -> vaccinations -> reminders -> pets
+      1. journal_notes -> journals -> vaccinations -> reminders -> pets
       2. reviews, push_tokens, email_otps, user document
       3. Storage objects under users/{uid}/ (best effort)
       4. Firebase Authentication user
@@ -422,15 +422,15 @@ async def delete_me(
     # 1. Cascade all pet-scoped data.
     pet_ids = [str(doc["_id"]) async for doc in db.pets.find({"user_id": uid}, {"_id": 1})]
 
-    medical_record_ids = [
+    journal_ids = [
         str(doc["_id"])
-        async for doc in db.medical_records.find({"pet_id": {"$in": pet_ids}}, {"_id": 1})
+        async for doc in db.journals.find({"pet_id": {"$in": pet_ids}}, {"_id": 1})
     ] if pet_ids else []
 
-    if medical_record_ids:
-        await db.health_notes.delete_many({"medical_record_id": {"$in": medical_record_ids}})
+    if journal_ids:
+        await db.journal_notes.delete_many({"journal_id": {"$in": journal_ids}})
     if pet_ids:
-        await db.medical_records.delete_many({"pet_id": {"$in": pet_ids}})
+        await db.journals.delete_many({"pet_id": {"$in": pet_ids}})
         await db.vaccinations.delete_many({"pet_id": {"$in": pet_ids}})
         await db.reminders.delete_many({"pet_id": {"$in": pet_ids}})
         await db.pets.delete_many({"user_id": uid})

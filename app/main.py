@@ -32,7 +32,7 @@ from app.routers import (
     users,
     pets,
     vaccinations,
-    medical_records,
+    journals,
     reminders,
     auth,
     notifications,
@@ -106,7 +106,7 @@ app.include_router(users.router, prefix=PREFIX)
 app.include_router(users.admin_router, prefix=PREFIX)
 app.include_router(pets.router, prefix=PREFIX)
 app.include_router(vaccinations.router, prefix=PREFIX)
-app.include_router(medical_records.router, prefix=PREFIX)
+app.include_router(journals.router, prefix=PREFIX)
 app.include_router(reminders.router, prefix=PREFIX)
 app.include_router(notifications.router, prefix=PREFIX)
 app.include_router(subscriptions.router, prefix=PREFIX)

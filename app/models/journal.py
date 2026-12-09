@@ -1,15 +1,15 @@
 """
-medical_record.py — Pydantic models for MedicalRecord and HealthNote.
+journal.py — Pydantic models for Journal and JournalNote.
 
 Architecture (from screen analysis):
-  MedicalRecord = a health condition (e.g. "Allergy", "Ear infection")
-    └── HealthNote  = a time-stamped observation within that condition
+  Journal = a health condition / topic (e.g. "Allergy", "Ear infection")
+    └── JournalNote  = a time-stamped observation within that journal entry
 
-HealthNote can optionally carry:
+JournalNote can optionally carry:
   - photo_url       : Firebase Storage URL (client uploads, server stores URL)
   - linked_reminder_id : reference to an existing Reminder
 
-MedicalRecord.status flows in one direction only: active → resolved.
+Journal.status flows: active ↔ resolved (reopen allowed).
 """
 from pydantic import BaseModel, Field, model_validator
 from typing import Optional
@@ -17,10 +17,10 @@ from datetime import datetime
 
 
 # ---------------------------------------------------------------------------
-# HealthNote
+# JournalNote
 # ---------------------------------------------------------------------------
 
-class HealthNoteCreate(BaseModel):
+class JournalNoteCreate(BaseModel):
     """At least one of text, photo_url, or linked_reminder_id must be present."""
     text: str = Field("", max_length=300)
     photo_url: Optional[str] = None
@@ -34,7 +34,7 @@ class HealthNoteCreate(BaseModel):
         return self
 
 
-class HealthNoteUpdate(BaseModel):
+class JournalNoteUpdate(BaseModel):
     """
     All fields optional. Pass `null` / None explicitly to clear photo or reminder.
     e.g. {"photo_url": null} removes the photo.
@@ -44,9 +44,9 @@ class HealthNoteUpdate(BaseModel):
     linked_reminder_id: Optional[str] = None
 
 
-class HealthNoteOut(BaseModel):
+class JournalNoteOut(BaseModel):
     id: str
-    medical_record_id: str
+    journal_id: str
     text: str
     photo_url: Optional[str] = None
     linked_reminder_id: Optional[str] = None
@@ -57,26 +57,26 @@ class HealthNoteOut(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# MedicalRecord
+# Journal
 # ---------------------------------------------------------------------------
 
-class MedicalRecordCreate(BaseModel):
+class JournalCreate(BaseModel):
     title: str = Field(..., max_length=300)      # free-text condition name
     description: Optional[str] = Field(None, max_length=300)
 
 
-class MedicalRecordStatusUpdate(BaseModel):
+class JournalStatusUpdate(BaseModel):
     """Used by PATCH .../status — active ↔ resolved."""
     status: str = Field(..., pattern="^(active|resolved)$")
 
 
-class MedicalRecordUpdate(BaseModel):
+class JournalUpdate(BaseModel):
     """Used by PATCH .../{id} — title and/or description."""
     title: Optional[str] = Field(None, max_length=300)
     description: Optional[str] = Field(None, max_length=300)
 
 
-class MedicalRecordOut(BaseModel):
+class JournalOut(BaseModel):
     id: str
     pet_id: str
     title: str
@@ -94,6 +94,6 @@ class MedicalRecordOut(BaseModel):
     updated_at: Optional[datetime] = None        # latest note time (for "Updated …" label)
 
 
-class MedicalRecordDetailOut(MedicalRecordOut):
+class JournalDetailOut(JournalOut):
     """Full detail view includes all notes, newest first."""
-    notes: list[HealthNoteOut] = []
+    notes: list[JournalNoteOut] = []

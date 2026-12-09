@@ -1,10 +1,10 @@
 """
-test_medical_record_description.py — Health record description on create + list.
+test_journal_description.py — Journal description on create + list.
 """
 from tests.conftest import HEADERS_A, make_pet
 
 
-class TestMedicalRecordDescription:
+class TestJournalDescription:
     def test_create_stores_and_list_returns_description_and_created_at(self, client):
         pet = make_pet(client, HEADERS_A)
         payload = {
@@ -12,7 +12,7 @@ class TestMedicalRecordDescription:
             "description": "Red spots on belly, started last week",
         }
         r = client.post(
-            f"/api/v1/pets/{pet['id']}/medical-records",
+            f"/api/v1/pets/{pet['id']}/journals",
             json=payload,
             headers=HEADERS_A,
         )
@@ -23,7 +23,7 @@ class TestMedicalRecordDescription:
         assert created["created_at"] is not None
 
         listed = client.get(
-            f"/api/v1/pets/{pet['id']}/medical-records?status=active",
+            f"/api/v1/pets/{pet['id']}/journals?status=active",
             headers=HEADERS_A,
         )
         assert listed.status_code == 200
@@ -34,7 +34,7 @@ class TestMedicalRecordDescription:
     def test_create_without_description_returns_null_description(self, client):
         pet = make_pet(client, HEADERS_A)
         r = client.post(
-            f"/api/v1/pets/{pet['id']}/medical-records",
+            f"/api/v1/pets/{pet['id']}/journals",
             json={"title": "Checkup"},
             headers=HEADERS_A,
         )

@@ -1,24 +1,24 @@
 """
-medical_records.py — Health conditions and their nested notes.
+journals.py — Pet health journals and their nested notes.
 
 Route structure:
-  GET    /pets/{pet_id}/medical-records?status=active|resolved
-  POST   /pets/{pet_id}/medical-records
-  GET    /pets/{pet_id}/medical-records/{id}
-  PATCH  /pets/{pet_id}/medical-records/{id}
-  PATCH  /pets/{pet_id}/medical-records/{id}/status
-  DELETE /pets/{pet_id}/medical-records/{id}
+  GET    /pets/{pet_id}/journals?status=active|resolved
+  POST   /pets/{pet_id}/journals
+  GET    /pets/{pet_id}/journals/{id}
+  PATCH  /pets/{pet_id}/journals/{id}
+  PATCH  /pets/{pet_id}/journals/{id}/status
+  DELETE /pets/{pet_id}/journals/{id}
 
-  POST   /pets/{pet_id}/medical-records/{id}/notes
-  PUT    /pets/{pet_id}/medical-records/{id}/notes/{note_id}
-  DELETE /pets/{pet_id}/medical-records/{id}/notes/{note_id}
+  POST   /pets/{pet_id}/journals/{id}/notes
+  PUT    /pets/{pet_id}/journals/{id}/notes/{note_id}
+  DELETE /pets/{pet_id}/journals/{id}/notes/{note_id}
 
 Design notes:
-  - MedicalRecord has status "active" | "resolved". active ↔ resolved allowed.
-  - HealthNote can have optional photo_url and linked_reminder_id.
-  - List endpoint enriches each record with latest_note_preview and
+  - Journal has status "active" | "resolved". active ↔ resolved allowed.
+  - JournalNote can have optional photo_url and linked_reminder_id.
+  - List endpoint enriches each journal with latest_note_preview and
     linked_reminder_time for the home screen / list cards.
-  - All notes deleted when parent record is deleted (cascade).
+  - All notes deleted when parent journal is deleted (cascade).
 """
 import logging
 
@@ -37,18 +37,18 @@ from app.core.utils import (
     is_valid_object_id,
 )
 from app.middleware.auth import get_current_user
-from app.models.medical_record import (
-    MedicalRecordCreate,
-    MedicalRecordUpdate,
-    MedicalRecordStatusUpdate,
-    MedicalRecordOut,
-    MedicalRecordDetailOut,
-    HealthNoteCreate,
-    HealthNoteUpdate,
-    HealthNoteOut,
+from app.models.journal import (
+    JournalCreate,
+    JournalUpdate,
+    JournalStatusUpdate,
+    JournalOut,
+    JournalDetailOut,
+    JournalNoteCreate,
+    JournalNoteUpdate,
+    JournalNoteOut,
 )
 
-router = APIRouter(prefix="/pets/{pet_id}/medical-records", tags=["medical-records"])
+router = APIRouter(prefix="/pets/{pet_id}/journals", tags=["journals"])
 logger = logging.getLogger("petto")
 
 
@@ -59,18 +59,18 @@ async def _cancel_reminder(reminder_id: Optional[str], db) -> bool:
     result = await db.reminders.delete_one({"_id": ObjectId(reminder_id)})
     deleted = getattr(result, "deleted_count", 0) or 0
     if deleted:
-        logger.info("cancelled reminder %s (linked health note removed/resolved)", reminder_id)
+        logger.info("cancelled reminder %s (linked journal note removed/resolved)", reminder_id)
     return bool(deleted)
 
 
-async def _cancel_reminders_for_record(record_id: str, db) -> int:
+async def _cancel_reminders_for_journal(journal_id: str, db) -> int:
     """
-    Delete every reminder linked to any note under this record.
+    Delete every reminder linked to any note under this journal.
     Used when a condition is resolved or deleted so the user stops
     receiving pushes for a health item they've closed out.
     """
-    notes = await db.health_notes.find(
-        {"medical_record_id": record_id, "linked_reminder_id": {"$ne": None}}
+    notes = await db.journal_notes.find(
+        {"journal_id": journal_id, "linked_reminder_id": {"$ne": None}}
     ).to_list(None)
     cancelled = 0
     for note in notes:
@@ -83,9 +83,9 @@ async def _cancel_reminders_for_record(record_id: str, db) -> int:
 # Helpers
 # ---------------------------------------------------------------------------
 
-async def _build_note_out(note_doc: dict, db) -> HealthNoteOut:
+async def _build_note_out(note_doc: dict, db) -> JournalNoteOut:
     """
-    Convert a raw health_notes document to HealthNoteOut.
+    Convert a raw journal_notes document to JournalNoteOut.
     Populates linked_reminder_date and linked_reminder_time if linked.
     """
     d = doc_to_dict(note_doc)
@@ -97,11 +97,11 @@ async def _build_note_out(note_doc: dict, db) -> HealthNoteOut:
         if reminder:
             d["linked_reminder_date"] = reminder.get("date")
             d["linked_reminder_time"] = reminder.get("time")
-    return HealthNoteOut(**d)
+    return JournalNoteOut(**d)
 
 
-async def _get_record_preview(
-    record_id: str, db
+async def _get_journal_preview(
+    journal_id: str, db
 ) -> tuple[
     Optional[str],
     Optional[str],
@@ -116,8 +116,8 @@ async def _get_record_preview(
       linked_reminder_date, linked_reminder_time (only if the latest note has one),
       latest_note_created_at.
     """
-    latest = await db.health_notes.find_one(
-        {"medical_record_id": record_id},
+    latest = await db.journal_notes.find_one(
+        {"journal_id": journal_id},
         sort=[("created_at", -1)],
     )
     if not latest:
@@ -141,7 +141,7 @@ async def _get_record_preview(
     return preview, latest_note_id, latest_note_photo_url, linked_date, linked_time, latest_created_at
 
 
-def _record_out_from_parts(
+def _journal_out_from_parts(
     doc: dict,
     *,
     preview: Optional[str],
@@ -150,8 +150,8 @@ def _record_out_from_parts(
     linked_date: Optional[str],
     linked_time: Optional[str],
     latest_created_at: Optional[datetime],
-) -> MedicalRecordOut:
-    """Assemble MedicalRecordOut safely for legacy / reopened documents."""
+) -> JournalOut:
+    """Assemble JournalOut safely for legacy / reopened documents."""
     d = doc_to_dict(doc)
     d.setdefault("resolved_at", None)
     d.setdefault("description", None)
@@ -161,16 +161,16 @@ def _record_out_from_parts(
     d["linked_reminder_date"] = linked_date
     d["linked_reminder_time"] = linked_time
     d["updated_at"] = latest_created_at or d.get("resolved_at") or d.get("created_at")
-    return MedicalRecordOut(**d)
+    return JournalOut(**d)
 
 
-async def _enrich_record(doc: dict, db) -> MedicalRecordOut:
-    """Build MedicalRecordOut with preview fields for list cards."""
-    record_id = str(doc.get("_id") or doc.get("id"))
+async def _enrich_journal(doc: dict, db) -> JournalOut:
+    """Build JournalOut with preview fields for list cards."""
+    journal_id = str(doc.get("_id") or doc.get("id"))
     preview, latest_note_id, latest_photo, linked_date, linked_time, latest_created_at = (
-        await _get_record_preview(record_id, db)
+        await _get_journal_preview(journal_id, db)
     )
-    return _record_out_from_parts(
+    return _journal_out_from_parts(
         doc,
         preview=preview,
         latest_note_id=latest_note_id,
@@ -181,26 +181,26 @@ async def _enrich_record(doc: dict, db) -> MedicalRecordOut:
     )
 
 
-async def _enrich_records(docs: list[dict], db) -> list[MedicalRecordOut]:
+async def _enrich_journals(docs: list[dict], db) -> list[JournalOut]:
     """
     Batch-enrich list cards: one notes aggregation + one reminders query
-    instead of N+1 per record (avoids home/topics timeouts).
+    instead of N+1 per journal (avoids home/journal timeouts).
     """
     if not docs:
         return []
 
-    record_ids = [str(d["_id"]) for d in docs]
-    latest_by_record: dict[str, dict] = {}
+    journal_ids = [str(d["_id"]) for d in docs]
+    latest_by_journal: dict[str, dict] = {}
     pipeline = [
-        {"$match": {"medical_record_id": {"$in": record_ids}}},
+        {"$match": {"journal_id": {"$in": journal_ids}}},
         {"$sort": {"created_at": -1, "_id": -1}},
-        {"$group": {"_id": "$medical_record_id", "latest": {"$first": "$$ROOT"}}},
+        {"$group": {"_id": "$journal_id", "latest": {"$first": "$$ROOT"}}},
     ]
-    async for row in db.health_notes.aggregate(pipeline):
-        latest_by_record[str(row["_id"])] = row["latest"]
+    async for row in db.journal_notes.aggregate(pipeline):
+        latest_by_journal[str(row["_id"])] = row["latest"]
 
     reminder_oids: list[ObjectId] = []
-    for note in latest_by_record.values():
+    for note in latest_by_journal.values():
         linked_id = note.get("linked_reminder_id")
         if linked_id and is_valid_object_id(linked_id):
             reminder_oids.append(ObjectId(linked_id))
@@ -210,13 +210,13 @@ async def _enrich_records(docs: list[dict], db) -> list[MedicalRecordOut]:
         async for rem in db.reminders.find({"_id": {"$in": reminder_oids}}):
             reminders_by_id[str(rem["_id"])] = rem
 
-    out: list[MedicalRecordOut] = []
+    out: list[JournalOut] = []
     for doc in docs:
-        rid = str(doc["_id"])
-        latest = latest_by_record.get(rid)
+        jid = str(doc["_id"])
+        latest = latest_by_journal.get(jid)
         if not latest:
             out.append(
-                _record_out_from_parts(
+                _journal_out_from_parts(
                     doc,
                     preview=None,
                     latest_note_id=None,
@@ -237,7 +237,7 @@ async def _enrich_records(docs: list[dict], db) -> list[MedicalRecordOut]:
             linked_time = rem.get("time")
 
         out.append(
-            _record_out_from_parts(
+            _journal_out_from_parts(
                 doc,
                 preview=(latest.get("text") or "")[:100],
                 latest_note_id=str(latest["_id"]),
@@ -251,11 +251,11 @@ async def _enrich_records(docs: list[dict], db) -> list[MedicalRecordOut]:
 
 
 # ---------------------------------------------------------------------------
-# List medical records
+# List journals
 # ---------------------------------------------------------------------------
 
-@router.get("", response_model=list[MedicalRecordOut])
-async def list_medical_records(
+@router.get("", response_model=list[JournalOut])
+async def list_journals(
     pet_id: str,
     status: str = Query("active", pattern="^(active|resolved)$"),
     limit: Optional[int] = Query(None, ge=1, le=50, description="Page size (omit for all)."),
@@ -264,7 +264,7 @@ async def list_medical_records(
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """
-    Return medical records (conditions) filtered by status, newest first.
+    Return journals filtered by status, newest first.
 
     Pagination (health main screen):
       - Pass `limit` (e.g. 5) to page. The response is an array; there are more
@@ -276,24 +276,24 @@ async def list_medical_records(
     query = {"pet_id": pet_id, "status": status}
     if cursor and is_valid_object_id(cursor):
         query["_id"] = {"$lt": ObjectId(cursor)}
-    docs = await db.medical_records.find(query, sort=[("_id", -1)]).to_list(limit or None)
+    docs = await db.journals.find(query, sort=[("_id", -1)]).to_list(limit or None)
     if limit:
         docs = docs[:limit]
-    return await _enrich_records(docs, db)
+    return await _enrich_journals(docs, db)
 
 
 # ---------------------------------------------------------------------------
-# Create medical record (health condition)
+# Create journal
 # ---------------------------------------------------------------------------
 
-@router.post("", response_model=MedicalRecordOut, status_code=201)
-async def create_medical_record(
+@router.post("", response_model=JournalOut, status_code=201)
+async def create_journal(
     pet_id: str,
-    body: MedicalRecordCreate,
+    body: JournalCreate,
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
-    """Create a new health condition tracker."""
+    """Create a new health journal entry."""
     await validate_pet_ownership(pet_id, current_user["uid"], db)
     doc = {
         "pet_id": pet_id,
@@ -303,29 +303,29 @@ async def create_medical_record(
         "created_at": datetime.now(timezone.utc),
         "resolved_at": None,
     }
-    result = await db.medical_records.insert_one(doc)
+    result = await db.journals.insert_one(doc)
     doc["_id"] = result.inserted_id
-    return await _enrich_record(doc, db)
+    return await _enrich_journal(doc, db)
 
 
 # ---------------------------------------------------------------------------
-# Get single medical record (with all notes)
+# Get single journal (with all notes)
 # ---------------------------------------------------------------------------
 
-@router.get("/{record_id}", response_model=MedicalRecordDetailOut)
-async def get_medical_record(
+@router.get("/{journal_id}", response_model=JournalDetailOut)
+async def get_journal(
     pet_id: str,
-    record_id: str,
+    journal_id: str,
     notes_limit: Optional[int] = Query(None, ge=1, le=50),
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
-    """Return a condition with its health notes (newest first). Pass notes_limit to page."""
+    """Return a journal with its notes (newest first). Pass notes_limit to page."""
     await validate_pet_ownership(pet_id, current_user["uid"], db)
-    record = await validate_entity_ownership("medical_records", record_id, pet_id, db)
+    journal = await validate_entity_ownership("journals", journal_id, pet_id, db)
 
-    note_docs = await db.health_notes.find(
-        {"medical_record_id": record_id},
+    note_docs = await db.journal_notes.find(
+        {"journal_id": journal_id},
         sort=[("_id", -1)],
     ).to_list(notes_limit or None)
     if notes_limit:
@@ -333,10 +333,10 @@ async def get_medical_record(
 
     notes = [await _build_note_out(n, db) for n in note_docs]
     preview, latest_note_id, latest_photo, linked_date, linked_time, latest_created_at = (
-        await _get_record_preview(record_id, db)
+        await _get_journal_preview(journal_id, db)
     )
-    base = _record_out_from_parts(
-        record,
+    base = _journal_out_from_parts(
+        journal,
         preview=preview,
         latest_note_id=latest_note_id,
         latest_photo=latest_photo,
@@ -344,56 +344,56 @@ async def get_medical_record(
         linked_time=linked_time,
         latest_created_at=latest_created_at,
     )
-    return MedicalRecordDetailOut(**base.model_dump(), notes=notes)
+    return JournalDetailOut(**base.model_dump(), notes=notes)
 
 
 # ---------------------------------------------------------------------------
-# List notes for a record (paginated timeline)
+# List notes for a journal (paginated timeline)
 # ---------------------------------------------------------------------------
 
-@router.get("/{record_id}/notes", response_model=list[HealthNoteOut])
-async def list_record_notes(
+@router.get("/{journal_id}/notes", response_model=list[JournalNoteOut])
+async def list_journal_notes(
     pet_id: str,
-    record_id: str,
+    journal_id: str,
     limit: Optional[int] = Query(None, ge=1, le=50, description="Page size (e.g. 5)."),
     cursor: Optional[str] = Query(None, description="Pass the last note's id for the next (older) page."),
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """
-    Return a condition's notes newest-first, for the timeline screen.
+    Return a journal's notes newest-first, for the timeline screen.
 
     Pagination: pass `limit` (e.g. 5); there are older notes when you receive
     exactly `limit` items — use the last note's `id` as `cursor` to load older ones.
     Each note includes linked_reminder_date/time when a reminder is attached.
     """
     await validate_pet_ownership(pet_id, current_user["uid"], db)
-    await validate_entity_ownership("medical_records", record_id, pet_id, db)
+    await validate_entity_ownership("journals", journal_id, pet_id, db)
 
-    query = {"medical_record_id": record_id}
+    query = {"journal_id": journal_id}
     if cursor and is_valid_object_id(cursor):
         query["_id"] = {"$lt": ObjectId(cursor)}
-    docs = await db.health_notes.find(query, sort=[("_id", -1)]).to_list(limit or None)
+    docs = await db.journal_notes.find(query, sort=[("_id", -1)]).to_list(limit or None)
     if limit:
         docs = docs[:limit]
     return [await _build_note_out(n, db) for n in docs]
 
 
 # ---------------------------------------------------------------------------
-# Update medical record (title / description)
+# Update journal (title / description)
 # ---------------------------------------------------------------------------
 
-@router.patch("/{record_id}", response_model=MedicalRecordOut)
-async def update_medical_record(
+@router.patch("/{journal_id}", response_model=JournalOut)
+async def update_journal(
     pet_id: str,
-    record_id: str,
-    body: MedicalRecordUpdate,
+    journal_id: str,
+    body: JournalUpdate,
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
-    """Update a health condition's title and/or description."""
+    """Update a journal's title and/or description."""
     await validate_pet_ownership(pet_id, current_user["uid"], db)
-    await validate_entity_ownership("medical_records", record_id, pet_id, db)
+    await validate_entity_ownership("journals", journal_id, pet_id, db)
 
     updates = body.model_dump(exclude_unset=True)
     if "title" in updates:
@@ -407,33 +407,33 @@ async def update_medical_record(
     if not updates:
         raise_api_error(422, ErrorCode.NO_FIELDS_TO_UPDATE)
 
-    await db.medical_records.update_one(
-        {"_id": ObjectId(record_id)},
+    await db.journals.update_one(
+        {"_id": ObjectId(journal_id)},
         {"$set": updates},
     )
-    updated = await db.medical_records.find_one({"_id": ObjectId(record_id)})
-    return await _enrich_record(updated, db)
+    updated = await db.journals.find_one({"_id": ObjectId(journal_id)})
+    return await _enrich_journal(updated, db)
 
 
 # ---------------------------------------------------------------------------
-# Update medical record status (active → resolved)
+# Update journal status (active → resolved)
 # ---------------------------------------------------------------------------
 
-@router.patch("/{record_id}/status", response_model=MedicalRecordOut)
-async def update_medical_record_status(
+@router.patch("/{journal_id}/status", response_model=JournalOut)
+async def update_journal_status(
     pet_id: str,
-    record_id: str,
-    body: MedicalRecordStatusUpdate,
+    journal_id: str,
+    body: JournalStatusUpdate,
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """
-    Update a health condition status: active → resolved, or resolved → active (reopen).
+    Update a journal status: active → resolved, or resolved → active (reopen).
     """
     await validate_pet_ownership(pet_id, current_user["uid"], db)
-    record = await validate_entity_ownership("medical_records", record_id, pet_id, db)
+    journal = await validate_entity_ownership("journals", journal_id, pet_id, db)
 
-    current = record.get("status")
+    current = journal.get("status")
     target = body.status
 
     if current == target:
@@ -443,59 +443,59 @@ async def update_medical_record_status(
 
     if target == "resolved":
         now = datetime.now(timezone.utc)
-        await db.medical_records.update_one(
-            {"_id": ObjectId(record_id)},
+        await db.journals.update_one(
+            {"_id": ObjectId(journal_id)},
             {"$set": {"status": "resolved", "resolved_at": now}},
         )
-        await _cancel_reminders_for_record(record_id, db)
+        await _cancel_reminders_for_journal(journal_id, db)
     else:
-        await db.medical_records.update_one(
-            {"_id": ObjectId(record_id)},
+        await db.journals.update_one(
+            {"_id": ObjectId(journal_id)},
             {"$set": {"status": "active", "resolved_at": None}},
         )
 
-    updated = await db.medical_records.find_one({"_id": ObjectId(record_id)})
-    return await _enrich_record(updated, db)
+    updated = await db.journals.find_one({"_id": ObjectId(journal_id)})
+    return await _enrich_journal(updated, db)
 
 
 # ---------------------------------------------------------------------------
-# Delete medical record (cascade notes)
+# Delete journal (cascade notes)
 # ---------------------------------------------------------------------------
 
-@router.delete("/{record_id}", status_code=204)
-async def delete_medical_record(
+@router.delete("/{journal_id}", status_code=204)
+async def delete_journal(
     pet_id: str,
-    record_id: str,
+    journal_id: str,
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
-    """Delete a condition and all its health notes (and their linked reminders)."""
+    """Delete a journal and all its notes (and their linked reminders)."""
     await validate_pet_ownership(pet_id, current_user["uid"], db)
-    await validate_entity_ownership("medical_records", record_id, pet_id, db)
+    await validate_entity_ownership("journals", journal_id, pet_id, db)
     # Cancel reminders first (needs the notes to still exist to read their links).
-    await _cancel_reminders_for_record(record_id, db)
-    await db.health_notes.delete_many({"medical_record_id": record_id})
-    await db.medical_records.delete_one({"_id": ObjectId(record_id)})
+    await _cancel_reminders_for_journal(journal_id, db)
+    await db.journal_notes.delete_many({"journal_id": journal_id})
+    await db.journals.delete_one({"_id": ObjectId(journal_id)})
 
 
 # ===========================================================================
-# HealthNote sub-routes
+# JournalNote sub-routes
 # ===========================================================================
 
-@router.post("/{record_id}/notes", response_model=HealthNoteOut, status_code=201)
+@router.post("/{journal_id}/notes", response_model=JournalNoteOut, status_code=201)
 async def add_note(
     pet_id: str,
-    record_id: str,
-    body: HealthNoteCreate,
+    journal_id: str,
+    body: JournalNoteCreate,
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """
-    Add a health note to a condition.
+    Add a note to a journal.
     If linked_reminder_id is provided, validate it belongs to the same pet.
     """
     await validate_pet_ownership(pet_id, current_user["uid"], db)
-    await validate_entity_ownership("medical_records", record_id, pet_id, db)
+    await validate_entity_ownership("journals", journal_id, pet_id, db)
 
     # Validate linked reminder belongs to same pet
     if body.linked_reminder_id:
@@ -504,36 +504,36 @@ async def add_note(
         )
 
     doc = {
-        "medical_record_id": record_id,
+        "journal_id": journal_id,
         "text": body.text,
         "photo_url": body.photo_url,
         "linked_reminder_id": body.linked_reminder_id,
         "created_at": datetime.now(timezone.utc),
     }
-    result = await db.health_notes.insert_one(doc)
+    result = await db.journal_notes.insert_one(doc)
     doc["_id"] = result.inserted_id
     return await _build_note_out(doc, db)
 
 
-@router.put("/{record_id}/notes/{note_id}", response_model=HealthNoteOut)
+@router.put("/{journal_id}/notes/{note_id}", response_model=JournalNoteOut)
 async def update_note(
     pet_id: str,
-    record_id: str,
+    journal_id: str,
     note_id: str,
-    body: HealthNoteUpdate,
+    body: JournalNoteUpdate,
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """
-    Update a health note.
+    Update a journal note.
     Pass `photo_url: null` to remove the photo.
     Pass `linked_reminder_id: null` to unlink the reminder.
     Only explicitly provided fields are updated.
     """
     await validate_pet_ownership(pet_id, current_user["uid"], db)
-    await validate_entity_ownership("medical_records", record_id, pet_id, db)
+    await validate_entity_ownership("journals", journal_id, pet_id, db)
     await validate_entity_ownership(
-        "health_notes", note_id, record_id, db, parent_field="medical_record_id"
+        "journal_notes", note_id, journal_id, db, parent_field="journal_id"
     )
 
     updates = body.model_dump(exclude_unset=True)
@@ -546,26 +546,26 @@ async def update_note(
     if not updates:
         raise_api_error(422, ErrorCode.NO_FIELDS_TO_UPDATE)
 
-    await db.health_notes.update_one(
+    await db.journal_notes.update_one(
         {"_id": ObjectId(note_id)}, {"$set": updates}
     )
-    updated = await db.health_notes.find_one({"_id": ObjectId(note_id)})
+    updated = await db.journal_notes.find_one({"_id": ObjectId(note_id)})
     return await _build_note_out(updated, db)
 
 
-@router.delete("/{record_id}/notes/{note_id}", status_code=204)
+@router.delete("/{journal_id}/notes/{note_id}", status_code=204)
 async def delete_note(
     pet_id: str,
-    record_id: str,
+    journal_id: str,
     note_id: str,
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
-    """Delete a single health note and cancel its linked reminder (stop stale pushes)."""
+    """Delete a single journal note and cancel its linked reminder (stop stale pushes)."""
     await validate_pet_ownership(pet_id, current_user["uid"], db)
-    await validate_entity_ownership("medical_records", record_id, pet_id, db)
+    await validate_entity_ownership("journals", journal_id, pet_id, db)
     note = await validate_entity_ownership(
-        "health_notes", note_id, record_id, db, parent_field="medical_record_id"
+        "journal_notes", note_id, journal_id, db, parent_field="journal_id"
     )
     await _cancel_reminder(note.get("linked_reminder_id"), db)
-    await db.health_notes.delete_one({"_id": ObjectId(note_id)})
+    await db.journal_notes.delete_one({"_id": ObjectId(note_id)})

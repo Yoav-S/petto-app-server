@@ -89,7 +89,7 @@ class TestFreePlanPets:
         assert vaccines.status_code == 403
 
         records = client.get(
-            f"/api/v1/pets/{extra_id}/medical-records?status=active",
+            f"/api/v1/pets/{extra_id}/journals?status=active",
             headers=HEADERS_A,
         )
         assert records.status_code == 403

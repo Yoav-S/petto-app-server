@@ -47,11 +47,13 @@ async def connect_to_db() -> None:
     await _db.vaccinations.create_index("pet_id")
     await _db.vaccinations.create_index([("pet_id", 1), ("date", -1)])
 
-    # medical_records — look up by pet + status
-    await _db.medical_records.create_index([("pet_id", 1), ("status", 1)])
+    await _migrate_medical_records_to_journals(_db)
 
-    # health_notes — look up by parent record, sort newest first
-    await _db.health_notes.create_index([("medical_record_id", 1), ("created_at", -1)])
+    # journals — look up by pet + status
+    await _db.journals.create_index([("pet_id", 1), ("status", 1)])
+
+    # journal_notes — look up by parent journal, sort newest first
+    await _db.journal_notes.create_index([("journal_id", 1), ("created_at", -1)])
 
     # reminders — look up by pet + date (for tab filtering)
     await _db.reminders.create_index([("pet_id", 1), ("date", 1)])
@@ -116,6 +118,34 @@ async def connect_to_db() -> None:
     await _db.analytics_dedupe.create_index("expires_at", expireAfterSeconds=0)
     await _ensure_ttl(_db, "review_reports", "created_at", REPORT_RETENTION_SECONDS)
     await _db.user_blocks.create_index([("user_id", 1), ("blocked_uid", 1)], unique=True)
+
+
+async def _migrate_medical_records_to_journals(db) -> None:
+    """One-time rename of Topics / medical-records collections and note parent field."""
+    names = set(await db.list_collection_names())
+
+    if "medical_records" in names and "journals" not in names:
+        await db.medical_records.rename("journals")
+        names.discard("medical_records")
+        names.add("journals")
+        logger.info("Renamed collection medical_records -> journals")
+
+    if "health_notes" in names and "journal_notes" not in names:
+        await db.health_notes.rename("journal_notes")
+        names.discard("health_notes")
+        names.add("journal_notes")
+        logger.info("Renamed collection health_notes -> journal_notes")
+
+    if "journal_notes" in names:
+        result = await db.journal_notes.update_many(
+            {"medical_record_id": {"$exists": True}},
+            {"$rename": {"medical_record_id": "journal_id"}},
+        )
+        if result.modified_count:
+            logger.info(
+                "Migrated journal_notes medical_record_id -> journal_id (%s docs)",
+                result.modified_count,
+            )
 
 
 async def _ensure_ttl(db, collection: str, field: str, seconds: int) -> None:

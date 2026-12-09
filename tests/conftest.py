@@ -211,19 +211,19 @@ def make_vaccination(client, pet_id: str, headers: dict, **kwargs) -> dict:
     return r.json()
 
 
-def make_medical_record(
+def make_journal(
     client,
     pet_id: str,
     headers: dict,
     title: str = "Allergy",
     description: str | None = None,
 ) -> dict:
-    """Create a health condition."""
+    """Create a health journal entry."""
     payload: dict = {"title": title}
     if description is not None:
         payload["description"] = description
     r = client.post(
-        f"/api/v1/pets/{pet_id}/medical-records",
+        f"/api/v1/pets/{pet_id}/journals",
         json=payload,
         headers=headers,
     )

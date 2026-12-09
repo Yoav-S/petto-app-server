@@ -37,7 +37,7 @@ app/
   main.py              FastAPI entry, CORS, routers, /health
   core/                config, DB, Firebase, email, push, scheduling, utils
   models/              Pydantic request/response models
-  routers/             auth, users, pets, vaccinations, medical_records,
+  routers/             auth, users, pets, vaccinations, journals,
                        reminders, notifications, subscriptions
 docs/                  Setup notes (subscriptions, Firebase package)
 llm/server-rules.md    Product/API constraints for agents
@@ -66,8 +66,8 @@ Database name is selected by **`MONGODB_DB_NAME`**:
 | `email_otps` | One active OTP per email (TTL on `expires_at`) |
 | `pets` | Pet profiles per `user_id` |
 | `vaccinations` | Per pet; status computed on read |
-| `medical_records` | Topics (“Medical History”) per pet |
-| `health_notes` | Notes under a medical record (optional linked reminder) |
+| `journals` | Health journal entries per pet |
+| `journal_notes` | Notes under a journal (optional linked reminder) |
 | `reminders` | Date/time/repeat; stored status + `notified_at` |
 | `push_tokens` | Expo push tokens per user/device |
 
@@ -90,7 +90,7 @@ Indexes are created on startup (`app/core/database.py`).
 | Users | `/users` | `POST/GET/DELETE /me` (Bearer Firebase token) |
 | Pets | `/pets` | CRUD |
 | Vaccinations | `/pets/{id}/vaccinations` | CRUD |
-| Medical | `/pets/{id}/medical-records` | Topics + nested notes |
+| Journal | `/pets/{id}/journals` | Journal entries + nested notes |
 | Reminders | `/pets/{id}/reminders` | CRUD + `PATCH .../status` |
 | Notifications | `/notifications/...` | Register token, prefs |
 | Dispatch | `/internal/dispatch-reminders` | Secret header only |
