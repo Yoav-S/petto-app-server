@@ -557,6 +557,8 @@ class BusinessPlace(BaseModel):
     address: str = ""
     location_count: int = 1
     location_id: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
 
 
 class BusinessPlacePage(BaseModel):

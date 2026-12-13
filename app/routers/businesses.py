@@ -666,10 +666,11 @@ def _open_rank(place: BusinessPlace) -> int:
 async def nearby_businesses(
     latitude: float | None = None,
     longitude: float | None = None,
-    limit: int = Query(default=15, ge=1, le=50),
+    limit: int = Query(default=15, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     anywhere: bool = Query(default=False),
     category: str | None = None,
+    q: str | None = Query(default=None, max_length=100),
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
@@ -678,6 +679,8 @@ async def nearby_businesses(
     A category filter keeps only branches that offer that service. Chips on
     every card are all live services of the business, not that branch alone.
     Hours on the card stay that branch's (or the filtered service's).
+    `q` matches the business name, description, or branch address/city
+    (case-insensitive). Each card carries its branch coordinates for the map.
     """
     del current_user
     if category and category not in CATEGORIES:
@@ -687,6 +690,7 @@ async def nearby_businesses(
         query["$or"] = [{"categories": category}, {"category": category}]
     business_rows = await db.businesses.find(query).to_list(None)
     business_rows = [doc for doc in business_rows if docs.business_visible(doc)]
+    needle = (q or "").strip().lower()
     grouped = await docs.branches_for(db, [str(doc["_id"]) for doc in business_rows])
     user_country = None
     if not anywhere and latitude is not None and longitude is not None:
@@ -704,10 +708,19 @@ async def nearby_businesses(
             ]
         else:
             branches = [branch for branch in public if docs.public_services(branch, doc)]
+        business_text = " ".join(
+            [docs.text(doc.get("name")), docs.text(doc.get("description"))]
+        ).lower()
         for branch in branches:
             pair = docs.lat_lng(docs.point_doc(branch.get("location")))
             if user_country is not None and (pair is None or country_code(pair[0], pair[1]) != user_country):
                 continue
+            if needle:
+                branch_text = " ".join(
+                    [docs.text(branch.get("address")), docs.text(branch.get("city"))]
+                ).lower()
+                if needle not in business_text and needle not in branch_text:
+                    continue
             cats = business_cats or ([category] if category else [])
             card_category = (
                 category
@@ -728,6 +741,8 @@ async def nearby_businesses(
                     address=docs.text(branch.get("address")) or docs.text(doc.get("address")),
                     location_count=1,
                     location_id=str(branch.get("_id")) if branch.get("_id") is not None else None,
+                    latitude=pair[0] if pair else None,
+                    longitude=pair[1] if pair else None,
                     **docs.card_schedule(branch, doc, category=category),
                 )
             )

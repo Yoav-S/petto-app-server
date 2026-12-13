@@ -58,6 +58,26 @@ def test_nearby_returns_one_card_for_the_closest_branch(client, mock_db):
     assert items[0]["location_count"] == 1
     assert items[0]["category"] == "veterinarian"
     assert items[0]["location_id"]
+    assert (items[0]["latitude"], items[0]["longitude"]) == (47.01, 28.80)
+
+    by_address = client.get(
+        "/api/v1/businesses/nearby",
+        headers=HEADERS_A,
+        params={"latitude": 47.01, "longitude": 28.80, "q": "alba"},
+    )
+    assert [item["address"] for item in by_address.json()["items"]] == ["Str. Alba Iulia 12"]
+    by_name = client.get(
+        "/api/v1/businesses/nearby",
+        headers=HEADERS_A,
+        params={"latitude": 47.01, "longitude": 28.80, "q": "ZOOMA"},
+    )
+    assert len(by_name.json()["items"]) == 2
+    nothing = client.get(
+        "/api/v1/businesses/nearby",
+        headers=HEADERS_A,
+        params={"latitude": 47.01, "longitude": 28.80, "q": "groomzilla"},
+    )
+    assert nothing.json()["items"] == []
 
     detail = client.get(f"/api/v1/businesses/{items[0]['id']}", headers=HEADERS_A, params={"latitude": 47.01, "longitude": 28.80})
     assert detail.status_code == 200, detail.text
