@@ -19,8 +19,22 @@ BusinessCategory = Literal[
     "pharmacy",
     "pet_friendly",
     "pet_store",
+    "pet_sitter",
+    "dog_walker",
+    "animal_shelter",
+    "dog_trainer",
 ]
-CATEGORIES: tuple[str, ...] = ("veterinarian", "groomer", "pharmacy", "pet_friendly", "pet_store")
+CATEGORIES: tuple[str, ...] = (
+    "veterinarian",
+    "groomer",
+    "pharmacy",
+    "pet_friendly",
+    "pet_store",
+    "pet_sitter",
+    "dog_walker",
+    "animal_shelter",
+    "dog_trainer",
+)
 
 BusinessStatus = Literal[
     "draft",
