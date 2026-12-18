@@ -43,15 +43,18 @@ from app.business_names import business_name_key
 from app.core.utils import doc_to_dict
 from app.models.business import (
     CATEGORIES,
+    SERVICE_AREA_CATEGORIES,
     BranchWrite,
     BusinessDetails,
     BusinessOut,
     EventOut,
+    LocationModel,
     LocationOut,
     OnboardingStep,
     OpeningHours,
     PlaceLocation,
     PlaceService,
+    ServiceAreaInfo,
     ServiceOut,
 )
 
@@ -816,13 +819,74 @@ def build_branch(
     }
 
 
+def is_service_area_business(business: dict | None, branch: dict | None = None) -> bool:
+    """True when the listing uses SERVICE_AREA (explicit field or service categories)."""
+    model = text((business or {}).get("location_model"))
+    if model == "service_area":
+        return True
+    if model == "physical_location":
+        return False
+    services = services_of(branch or {}, business) if branch is not None else []
+    if not services and business is not None:
+        cats = [c for c in (business.get("categories") or []) if c in CATEGORIES]
+        category = text(business.get("category"))
+        if category in CATEGORIES and category not in cats:
+            cats = [category, *cats]
+        services = [{"category": cat} for cat in cats]
+    if services and all(service.get("category") in SERVICE_AREA_CATEGORIES for service in services):
+        return True
+    return False
+
+
+def resolve_location_model(business: dict | None, branch: dict | None = None) -> LocationModel:
+    if is_service_area_business(business, branch):
+        return "service_area"
+    return "physical_location"
+
+
+def service_area_doc(raw: object, *, city_fallback: str = "") -> dict | None:
+    """Normalize a service_area payload; None when empty."""
+    city = ""
+    districts: list[str] = []
+    radius_km = None
+    if isinstance(raw, ServiceAreaInfo):
+        city = text(raw.city)
+        districts = list(raw.districts)
+        radius_km = raw.radius_km
+    elif isinstance(raw, dict):
+        city = text(raw.get("city"))
+        for item in raw.get("districts") or []:
+            piece = text(item) if isinstance(item, str) else ""
+            if piece and piece not in districts:
+                districts.append(piece[:120])
+        value = raw.get("radius_km")
+        if isinstance(value, (int, float)) and value >= 0:
+            radius_km = float(value)
+    if not city:
+        city = text(city_fallback)
+    if not city and not districts and radius_km is None:
+        return None
+    return {
+        "city": city,
+        "districts": districts[:40],
+        "radius_km": radius_km,
+    }
+
+
 def branch_missing(branch: dict, business: dict | None = None) -> list[str]:
     """Fields a branch still needs before it can be sent for review."""
     missing: list[str] = []
-    if not text(branch.get("address")):
-        missing.append("address")
-    if point_doc(branch.get("location")) is None:
-        missing.append("location")
+    service_area = is_service_area_business(business, branch)
+    if service_area:
+        area = service_area_doc((business or {}).get("service_area"), city_fallback=text(branch.get("city")))
+        if not area or not text(area.get("city")):
+            if not text(branch.get("city")):
+                missing.append("city")
+    else:
+        if not text(branch.get("address")):
+            missing.append("address")
+        if point_doc(branch.get("location")) is None:
+            missing.append("location")
     services = services_of(branch, business)
     if not services:
         missing.append("services")
@@ -966,6 +1030,12 @@ def build_business(
         "timezone": valid_timezone(previous.get("timezone")) or DEFAULT_TIMEZONE,
         "opening_hours": hours_doc(previous.get("opening_hours")) if previous.get("opening_hours") else empty_hours(provided=False),
         "location": legacy_point(previous),
+        "location_model": (
+            previous.get("location_model")
+            if previous.get("location_model") in {"physical_location", "service_area"}
+            else "physical_location"
+        ),
+        "service_area": service_area_doc(previous.get("service_area")),
     }
     return doc
 
@@ -1012,6 +1082,12 @@ def business_out(doc: dict) -> BusinessOut:
         updated_at=data.get("updated_at"),
         submitted_at=data.get("submitted_at"),
         onboarding_step=onboarding_step_of(doc),
+        location_model=resolve_location_model(doc),
+        service_area=(
+            ServiceAreaInfo(**area)
+            if (area := service_area_doc(doc.get("service_area"), city_fallback=text(doc.get("city"))))
+            else None
+        ),
     )
 
 

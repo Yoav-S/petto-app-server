@@ -81,6 +81,7 @@ from app.models.business import (
     OwnerInvite,
     PhotoRemove,
     PlaceConflict,
+    ServiceAreaInfo,
     PlaceReview,
     ReviewBranch,
     ReviewGroup,
@@ -713,7 +714,8 @@ async def nearby_businesses(
         ).lower()
         for branch in branches:
             pair = docs.lat_lng(docs.point_doc(branch.get("location")))
-            if user_country is not None and (pair is None or country_code(pair[0], pair[1]) != user_country):
+            # SERVICE_AREA may have no pin — still list them; only filter when a pin exists.
+            if user_country is not None and pair is not None and country_code(pair[0], pair[1]) != user_country:
                 continue
             if needle:
                 branch_text = " ".join(
@@ -729,6 +731,7 @@ async def nearby_businesses(
             )
             if card_category is None:
                 continue
+            location_model = docs.resolve_location_model(doc, branch)
             places.append(
                 BusinessPlace(
                     id=business_id,
@@ -743,6 +746,7 @@ async def nearby_businesses(
                     location_id=str(branch.get("_id")) if branch.get("_id") is not None else None,
                     latitude=pair[0] if pair else None,
                     longitude=pair[1] if pair else None,
+                    location_model=location_model,
                     **docs.card_schedule(branch, doc, category=category),
                 )
             )
@@ -874,6 +878,14 @@ async def business_place(
     primary = categories[0] if categories else (doc.get("category") if doc.get("category") in CATEGORIES else None)
     if primary is None:
         raise_api_error(404, ErrorCode.NOT_FOUND)
+    location_model = docs.resolve_location_model(doc, closest_branch)
+    area = docs.service_area_doc(
+        doc.get("service_area"),
+        city_fallback=(closest.city if closest and closest.city else docs.text(doc.get("city"))),
+    )
+    service_area_out = ServiceAreaInfo(**area) if location_model == "service_area" and area else None
+    # Mobile storefront sections use locations[]; SERVICE_AREA must not expose them.
+    detail_locations = [] if location_model == "service_area" else public
     return BusinessPlaceDetail(
         id=business_id,
         name=docs.text(doc.get("name")),
@@ -882,18 +894,28 @@ async def business_place(
         image=_place_image(doc, branches),
         rating=ratings.get(business_id),
         description=docs.optional_text(doc.get("description")),
-        address=closest.address if closest else docs.text(doc.get("address")),
+        address="" if location_model == "service_area" else (closest.address if closest else docs.text(doc.get("address"))),
         phone=business_phone,
         website=docs.optional_text(doc.get("website")),
         instagram=docs.optional_text(doc.get("instagram")),
         opening_hours=hours,
-        location=closest.location if closest else docs.legacy_point(doc),
+        location=None if location_model == "service_area" else (closest.location if closest else docs.legacy_point(doc)),
         reviews=reviews,
-        locations=public,
-        location_count=max(len(public), 1),
-        location_id=closest.id if closest else None,
-        distance_km=closest_distance if closest_distance is not None else (closest.distance_km if closest else None),
+        locations=detail_locations,
+        location_count=max(len(detail_locations), 1) if location_model != "service_area" else 0,
+        location_id=None if location_model == "service_area" else (closest.id if closest else None),
+        distance_km=(
+            None
+            if location_model == "service_area"
+            else (
+                closest_distance
+                if closest_distance is not None
+                else (closest.distance_km if closest else None)
+            )
+        ),
         city=closest.city if closest and closest.city else docs.text(doc.get("city")),
+        location_model=location_model,
+        service_area=service_area_out,
         **docs.public_schedule(hours, zone),
     )
 
@@ -2176,12 +2198,35 @@ async def admin_create_business(
     business["reviewed_at"] = now
     business["reviewed_by"] = admin_email
     branch = _build_branch_or_400(business, body.branch, status="published", source="admin", now=now, is_main=True)
+    # Location model: explicit payload, else infer from branch services.
+    inferred = docs.resolve_location_model(business, branch)
+    location_model = body.location_model or inferred
+    business["location_model"] = location_model
+    if location_model == "service_area":
+        area = docs.service_area_doc(
+            body.service_area,
+            city_fallback=docs.text(branch.get("city")) or docs.text(body.branch.city),
+        )
+        business["service_area"] = area
+        if area and area.get("city") and not docs.text(branch.get("city")):
+            branch["city"] = area["city"]
+        # Coverage listings do not need a storefront address/pin.
+        if not docs.text(branch.get("address")):
+            branch["address"] = ""
+    else:
+        business["service_area"] = None
     _require_complete(branch, business)
     branch["submitted_at"] = now
     branch["reviewed_at"] = now
     branch["reviewed_by"] = admin_email
     mirrored = docs.mirror_fields(business, [branch])
     business.update(mirrored)
+    business["location_model"] = location_model
+    if location_model == "service_area":
+        business["service_area"] = docs.service_area_doc(
+            business.get("service_area"),
+            city_fallback=docs.text(branch.get("city")),
+        )
     try:
         await db.businesses.insert_one(business)
     except DuplicateKeyError:

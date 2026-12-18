@@ -36,6 +36,32 @@ CATEGORIES: tuple[str, ...] = (
     "dog_trainer",
 )
 
+LocationModel = Literal["physical_location", "service_area"]
+SERVICE_AREA_CATEGORIES: frozenset[str] = frozenset({"dog_walker", "pet_sitter", "dog_trainer"})
+
+
+class ServiceAreaInfo(BaseModel):
+    """Coverage for SERVICE_AREA businesses (not a storefront address)."""
+
+    city: str = Field(default="", max_length=120)
+    districts: list[str] = Field(default_factory=list)
+    radius_km: Optional[float] = Field(default=None, ge=0, le=500)
+
+    @field_validator("districts")
+    @classmethod
+    def districts_clean(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            text = item.strip() if isinstance(item, str) else ""
+            if text and text not in cleaned:
+                cleaned.append(text[:120])
+        return cleaned[:40]
+
+    @field_validator("city")
+    @classmethod
+    def city_clean(cls, value: str) -> str:
+        return value.strip()[:120]
+
 BusinessStatus = Literal[
     "draft",
     "pending_review",
@@ -345,6 +371,9 @@ class AdminCreate(BaseModel):
     business: BusinessDetails
     branch: BranchWrite
     owner_email: Optional[str] = None
+    """When omitted, inferred from branch service categories."""
+    location_model: Optional[LocationModel] = None
+    service_area: Optional[ServiceAreaInfo] = None
 
     @field_validator("owner_email")
     @classmethod
@@ -456,6 +485,8 @@ class BusinessOut(BaseModel):
     invitations: list[InvitationOut] = Field(default_factory=list)
     members: list[TeamMemberOut] = Field(default_factory=list)
     locations: list[LocationOut] = Field(default_factory=list)
+    location_model: LocationModel = "physical_location"
+    service_area: Optional[ServiceAreaInfo] = None
 
 
 class PhotoRemove(BaseModel):
@@ -573,6 +604,7 @@ class BusinessPlace(BaseModel):
     location_id: Optional[str] = None
     latitude: Optional[float] = None
     longitude: Optional[float] = None
+    location_model: LocationModel = "physical_location"
 
 
 class BusinessPlacePage(BaseModel):
@@ -625,6 +657,7 @@ class BusinessPlaceDetail(BusinessPlace):
     location: Optional[GeoLocation] = None
     reviews: list[PlaceReview] = Field(default_factory=list)
     locations: list[PlaceLocation] = Field(default_factory=list)
+    service_area: Optional[ServiceAreaInfo] = None
 
 
 class BusinessReview(BaseModel):
