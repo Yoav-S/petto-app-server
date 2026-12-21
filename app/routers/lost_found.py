@@ -199,6 +199,22 @@ async def admin_hide(
     return _out(doc, current_user["uid"], include_phone=True)
 
 
+@admin_router.post("/admin/lost-found/{report_id}/unhide", response_model=LostFoundOut)
+async def admin_unhide(
+    report_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    _require_admin(current_user)
+    doc = await _report_or_404(db, report_id)
+    await db.lost_found_reports.update_one(
+        {"_id": doc["_id"]},
+        {"$set": {"status": "open", "updated_at": datetime.now(timezone.utc)}},
+    )
+    doc["status"] = "open"
+    return _out(doc, current_user["uid"], include_phone=True)
+
+
 @admin_router.delete("/admin/lost-found/{report_id}", status_code=204)
 async def admin_delete(
     report_id: str,
