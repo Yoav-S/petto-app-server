@@ -40,6 +40,7 @@ from app.routers import (
     businesses,
     geo,
     contact,
+    lost_found,
 )
 
 
@@ -113,6 +114,8 @@ app.include_router(subscriptions.router, prefix=PREFIX)
 app.include_router(businesses.router, prefix=PREFIX)
 app.include_router(geo.router, prefix=PREFIX)
 app.include_router(contact.router, prefix=PREFIX)
+app.include_router(lost_found.router, prefix=PREFIX)
+app.include_router(lost_found.admin_router, prefix=PREFIX)
 
 
 @app.get("/health", tags=["health"])

@@ -437,6 +437,7 @@ async def delete_me(
 
     # 2. User-scoped data. Reviews are stored apart from the user document.
     await db.business_reviews.delete_many({"user_id": uid})
+    await db.lost_found_reports.delete_many({"author_uid": uid})
     await db.push_tokens.delete_many({"user_id": uid})
     await db.user_blocks.delete_many({"$or": [{"user_id": uid}, {"blocked_uid": uid}]})
     if email:

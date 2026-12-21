@@ -118,6 +118,9 @@ async def connect_to_db() -> None:
     await _db.analytics_dedupe.create_index("expires_at", expireAfterSeconds=0)
     await _ensure_ttl(_db, "review_reports", "created_at", REPORT_RETENTION_SECONDS)
     await _db.user_blocks.create_index([("user_id", 1), ("blocked_uid", 1)], unique=True)
+    await _db.lost_found_reports.create_index([("status", 1), ("created_at", -1)])
+    await _db.lost_found_reports.create_index([("kind", 1), ("status", 1), ("created_at", -1)])
+    await _db.lost_found_reports.create_index([("author_uid", 1), ("created_at", -1)])
 
 
 async def _migrate_medical_records_to_journals(db) -> None:

@@ -203,6 +203,9 @@ class BranchWrite(BaseModel):
     instagram: Optional[str] = None
     photo: Optional[str] = None
     timezone: Optional[str] = Field(default=None, max_length=64)
+    """Owner/admin branch forms send the listing model with the branch."""
+    location_model: Optional[LocationModel] = None
+    service_area: Optional[ServiceAreaInfo] = None
 
     @field_validator("phone")
     @classmethod

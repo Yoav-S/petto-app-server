@@ -43,6 +43,7 @@ from app.images import identify_image
 from app.middleware.auth import get_current_user, get_optional_user
 from app.models.business import (
     CATEGORIES,
+    SERVICE_AREA_CATEGORIES,
     AdminApprove,
     AdminCreate,
     AdminOverview,
@@ -732,6 +733,7 @@ async def nearby_businesses(
             if card_category is None:
                 continue
             location_model = docs.resolve_location_model(doc, branch)
+            service_area = location_model == "service_area"
             places.append(
                 BusinessPlace(
                     id=business_id,
@@ -740,12 +742,12 @@ async def nearby_businesses(
                     categories=cats or [card_category],
                     city=docs.text(branch.get("city")) or docs.text(doc.get("city")),
                     image=_place_image(doc, rows),
-                    distance_km=_distance_between(latitude, longitude, docs.point_doc(branch.get("location"))),
-                    address=docs.text(branch.get("address")) or docs.text(doc.get("address")),
+                    distance_km=None if service_area else _distance_between(latitude, longitude, docs.point_doc(branch.get("location"))),
+                    address="" if service_area else (docs.text(branch.get("address")) or docs.text(doc.get("address"))),
                     location_count=1,
-                    location_id=str(branch.get("_id")) if branch.get("_id") is not None else None,
-                    latitude=pair[0] if pair else None,
-                    longitude=pair[1] if pair else None,
+                    location_id=None if service_area else (str(branch.get("_id")) if branch.get("_id") is not None else None),
+                    latitude=None if service_area else (pair[0] if pair else None),
+                    longitude=None if service_area else (pair[1] if pair else None),
                     location_model=location_model,
                     **docs.card_schedule(branch, doc, category=category),
                 )
@@ -759,6 +761,39 @@ async def nearby_businesses(
     if ratings:
         page = [place.model_copy(update={"rating": ratings.get(place.id)}) for place in page]
     return BusinessPlacePage(items=page, has_more=offset + limit < len(places))
+
+
+@router.get("/businesses/category-counts")
+async def category_counts(
+    latitude: float | None = None,
+    longitude: float | None = None,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Published business counts per category, using the same visibility rules as nearby."""
+    del current_user
+    business_rows = await db.businesses.find({"status": "published"}).to_list(None)
+    business_rows = [doc for doc in business_rows if docs.business_visible(doc)]
+    grouped = await docs.branches_for(db, [str(doc["_id"]) for doc in business_rows])
+    user_country = None
+    if latitude is not None and longitude is not None:
+        user_country = country_code(latitude, longitude)
+    counts = {name: 0 for name in CATEGORIES}
+    for doc in business_rows:
+        business_id = str(doc["_id"])
+        rows = grouped.get(business_id) or await docs.ensure_branches(db, doc)
+        public = docs.public_branches(rows)
+        seen: set[str] = set()
+        for branch in public:
+            pair = docs.lat_lng(docs.point_doc(branch.get("location")))
+            if user_country is not None and pair is not None and country_code(pair[0], pair[1]) != user_country:
+                continue
+            for category in docs.branch_categories(branch, doc, public_only=True):
+                if category in counts:
+                    seen.add(category)
+        for category in seen:
+            counts[category] += 1
+    return {"counts": counts}
 
 
 REVIEW_PAGE_SIZE = 15
@@ -1614,6 +1649,36 @@ def _pin_timezone(body: BranchWrite) -> str | None:
     return timezone_at(latitude, longitude)
 
 
+async def _sync_location_model(
+    db: AsyncIOMotorDatabase,
+    business: dict,
+    body: BranchWrite,
+    branch: dict,
+) -> None:
+    """Keep the business location model aligned with the branch the owner just saved."""
+    categories = [
+        service.get("category")
+        for service in (branch.get("services") or [])
+        if isinstance(service, dict)
+    ]
+    inferred = bool(categories) and all(category in SERVICE_AREA_CATEGORIES for category in categories)
+    if body.location_model == "service_area":
+        inferred = True
+    if body.location_model == "physical_location" and not inferred:
+        inferred = False
+    if categories:
+        inferred = all(category in SERVICE_AREA_CATEGORIES for category in categories)
+    model = "service_area" if inferred else "physical_location"
+    update: dict = {"location_model": model}
+    if model == "service_area":
+        raw = body.service_area.model_dump() if body.service_area is not None else business.get("service_area")
+        update["service_area"] = docs.service_area_doc(raw, city_fallback=docs.text(branch.get("city")))
+    else:
+        update["service_area"] = None
+    await db.businesses.update_one({"_id": business["_id"]}, {"$set": update})
+    business.update(update)
+
+
 def _build_branch_or_400(business: dict, body: BranchWrite, **kwargs) -> dict:
     try:
         return docs.build_branch(business, body, timezone_name=_pin_timezone(body), **kwargs)
@@ -1655,6 +1720,8 @@ async def add_branch(
     await _require_brand_owner(db, business, current_user)
     admin = _is_admin(current_user)
     rows = await docs.list_branches(db, str(business["_id"]))
+    if rows and docs.resolve_location_model(business, rows[0]) == "service_area":
+        raise_api_error(409, ErrorCode.SERVICE_AREA_ONE_LOCATION)
     now = datetime.now(timezone.utc)
     doc = _build_branch_or_400(
         business, body,
@@ -1668,6 +1735,7 @@ async def add_branch(
         doc["reviewed_by"] = (current_user.get("email") or "").strip().lower()
     result = await db.business_locations.insert_one(doc)
     doc["_id"] = result.inserted_id
+    await _sync_location_model(db, business, body, doc)
     await docs.sync_business(db, business)
     await docs.record_event(
         db, business=business, branch=doc,
@@ -1709,6 +1777,7 @@ async def update_branch(
     if status == "published":
         _require_complete(doc, business)
     await db.business_locations.update_one({"_id": row["_id"]}, {"$set": {k: v for k, v in doc.items() if k != "_id"}})
+    await _sync_location_model(db, business, body, doc)
     await docs.sync_business(db, business)
     pending_services = [service["category"] for service in doc["services"] if service["status"] == "pending_review"]
     await docs.record_event(

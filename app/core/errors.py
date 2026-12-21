@@ -47,6 +47,8 @@ class ErrorCode(StrEnum):
     BRANCH_NOT_EDITABLE = "branch_not_editable"
     BRANCH_HOURS_INVALID = "branch_hours_invalid"
     GEO_UNAVAILABLE = "geo_unavailable"
+    SERVICE_AREA_ONE_LOCATION = "service_area_one_location"
+    LOST_FOUND_INVALID = "lost_found_invalid"
 
 
 def raise_api_error_with(
