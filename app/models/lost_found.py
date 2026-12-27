@@ -10,6 +10,7 @@ from app.contact import clean_phone
 LostFoundKind = Literal["lost", "found"]
 LostFoundStatus = Literal["open", "resolved", "hidden"]
 PetType = Literal["dog", "cat"]
+CollarState = Literal["yes", "no", "unknown"]
 
 
 class LostFoundWrite(BaseModel):
@@ -17,11 +18,13 @@ class LostFoundWrite(BaseModel):
     pet_type: PetType
     photos: list[str] = Field(default_factory=list)
     pet_name: str = Field(default="", max_length=80)
+    title: str = Field(default="", max_length=120)
     description: str = Field(default="", max_length=1000)
     place_label: str = Field(default="", max_length=240)
     latitude: Optional[float] = Field(default=None, ge=-90, le=90)
     longitude: Optional[float] = Field(default=None, ge=-180, le=180)
     seen_at: Optional[datetime] = None
+    collar: Optional[CollarState] = None
     contact_name: str = Field(default="", max_length=80)
     contact_phone: str = Field(default="", max_length=32)
 
@@ -35,7 +38,7 @@ class LostFoundWrite(BaseModel):
                 cleaned.append(url[:2000])
         return cleaned[:5]
 
-    @field_validator("pet_name", "description", "place_label", "contact_name")
+    @field_validator("pet_name", "title", "description", "place_label", "contact_name")
     @classmethod
     def text_clean(cls, value: str) -> str:
         return value.strip()
@@ -62,18 +65,22 @@ class LostFoundOut(BaseModel):
     pet_type: PetType
     photos: list[str] = Field(default_factory=list)
     pet_name: str = ""
+    title: str = ""
     description: str = ""
     place_label: str = ""
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     seen_at: Optional[datetime] = None
+    collar: Optional[CollarState] = None
     contact_name: str = ""
     contact_phone: str = ""
     status: LostFoundStatus
     created_at: datetime
     is_mine: bool = False
+    distance_km: Optional[float] = None
 
 
 class LostFoundPage(BaseModel):
     items: list[LostFoundOut]
     has_more: bool = False
+    total: int = 0

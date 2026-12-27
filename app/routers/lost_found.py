@@ -1,6 +1,7 @@
 """Lost & Found reports for pet owners, plus Ragly admin moderation."""
 
 from datetime import datetime, timezone
+import math
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, Query
@@ -22,6 +23,7 @@ router = APIRouter(tags=["lost-found"])
 admin_router = APIRouter(tags=["admin-lost-found"])
 
 PAGE_SIZE = 20
+LIST_CAP = 400
 
 
 def _require_admin(current_user: dict) -> None:
@@ -29,31 +31,64 @@ def _require_admin(current_user: dict) -> None:
         raise_api_error(403, ErrorCode.UNAUTHORIZED)
 
 
-def _out(doc: dict, uid: str, *, include_phone: bool) -> LostFoundOut:
+def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    radius = 6371.0
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    d_phi = math.radians(lat2 - lat1)
+    d_lambda = math.radians(lon2 - lon1)
+    arc = math.sin(d_phi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2) ** 2
+    return 2 * radius * math.asin(math.sqrt(arc))
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+def _out(
+    doc: dict,
+    uid: str,
+    *,
+    include_phone: bool,
+    origin: tuple[float, float] | None = None,
+) -> LostFoundOut:
     photos = [url for url in (doc.get("photos") or []) if isinstance(url, str) and url.startswith("https://")]
+    lat = doc.get("latitude") if isinstance(doc.get("latitude"), (int, float)) else None
+    lng = doc.get("longitude") if isinstance(doc.get("longitude"), (int, float)) else None
+    distance = None
+    if origin and lat is not None and lng is not None:
+        distance = round(_distance_km(origin[0], origin[1], float(lat), float(lng)), 1)
+    collar = doc.get("collar") if doc.get("collar") in {"yes", "no", "unknown"} else None
+    title = str(doc.get("title") or "").strip() or str(doc.get("pet_name") or "").strip()
     return LostFoundOut(
         id=str(doc["_id"]),
         kind=doc.get("kind") if doc.get("kind") in {"lost", "found"} else "lost",
         pet_type=doc.get("pet_type") if doc.get("pet_type") in {"dog", "cat"} else "dog",
         photos=photos[:5],
         pet_name=str(doc.get("pet_name") or ""),
+        title=title,
         description=str(doc.get("description") or ""),
         place_label=str(doc.get("place_label") or ""),
-        latitude=doc.get("latitude") if isinstance(doc.get("latitude"), (int, float)) else None,
-        longitude=doc.get("longitude") if isinstance(doc.get("longitude"), (int, float)) else None,
+        latitude=lat,
+        longitude=lng,
         seen_at=doc.get("seen_at") if isinstance(doc.get("seen_at"), datetime) else None,
+        collar=collar,
         contact_name=str(doc.get("contact_name") or ""),
         contact_phone=str(doc.get("contact_phone") or "") if include_phone else "",
         status=doc.get("status") if doc.get("status") in {"open", "resolved", "hidden"} else "open",
         created_at=doc.get("created_at") if isinstance(doc.get("created_at"), datetime) else datetime.now(timezone.utc),
         is_mine=str(doc.get("author_uid") or "") == uid,
+        distance_km=distance,
     )
 
 
 def _complete(body: LostFoundWrite) -> None:
-    if not body.photos or not body.description or not body.place_label or not body.contact_name or not body.contact_phone:
+    if not body.photos or not body.title or not body.description or not body.place_label or not body.contact_name or not body.contact_phone:
         raise_api_error(400, ErrorCode.LOST_FOUND_INVALID)
-    if body.kind == "lost" and not body.pet_name:
+    if body.collar not in {"yes", "no", "unknown"}:
         raise_api_error(400, ErrorCode.LOST_FOUND_INVALID)
     if body.seen_at is None:
         raise_api_error(400, ErrorCode.LOST_FOUND_INVALID)
@@ -71,8 +106,14 @@ async def _report_or_404(db: AsyncIOMotorDatabase, report_id: str) -> dict:
 @router.get("/lost-found", response_model=LostFoundPage)
 async def list_reports(
     kind: str | None = None,
+    pet_type: str | None = None,
+    lat: float | None = Query(default=None, ge=-90, le=90),
+    lng: float | None = Query(default=None, ge=-180, le=180),
+    radius_km: float | None = Query(default=None, ge=0, le=200),
+    since: datetime | None = None,
+    sort: str | None = None,
     offset: int = Query(default=0, ge=0),
-    limit: int = Query(default=PAGE_SIZE, ge=1, le=50),
+    limit: int = Query(default=PAGE_SIZE, ge=1, le=200),
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
@@ -85,10 +126,43 @@ async def list_reports(
     }
     if kind in {"lost", "found"}:
         query["kind"] = kind
-    rows = await db.lost_found_reports.find(query).sort("created_at", -1).skip(offset).limit(limit + 1).to_list(limit + 1)
+    if pet_type in {"dog", "cat"}:
+        query["pet_type"] = pet_type
+    since_at = _aware(since)
+    if since_at is not None:
+        query["created_at"] = {"$gte": since_at}
+
+    rows = await db.lost_found_reports.find(query).sort("created_at", -1).to_list(LIST_CAP)
+    origin = (lat, lng) if lat is not None and lng is not None else None
+    if origin and radius_km is not None and radius_km > 0:
+        kept = []
+        for row in rows:
+            row_lat = row.get("latitude")
+            row_lng = row.get("longitude")
+            if not isinstance(row_lat, (int, float)) or not isinstance(row_lng, (int, float)):
+                continue
+            if _distance_km(origin[0], origin[1], float(row_lat), float(row_lng)) <= radius_km:
+                kept.append(row)
+        rows = kept
+
+    if sort == "nearest" and origin:
+        def nearest_key(row: dict) -> tuple[int, float, float]:
+            row_lat = row.get("latitude")
+            row_lng = row.get("longitude")
+            created = row.get("created_at")
+            stamp = created.timestamp() if isinstance(created, datetime) else 0
+            if not isinstance(row_lat, (int, float)) or not isinstance(row_lng, (int, float)):
+                return (1, 10**9, -stamp)
+            return (0, _distance_km(origin[0], origin[1], float(row_lat), float(row_lng)), -stamp)
+
+        rows.sort(key=nearest_key)
+
+    total = len(rows)
+    page = rows[offset : offset + limit]
     return LostFoundPage(
-        items=[_out(row, uid, include_phone=False) for row in rows[:limit]],
-        has_more=len(rows) > limit,
+        items=[_out(row, uid, include_phone=False, origin=origin) for row in page],
+        has_more=offset + limit < total,
+        total=total,
     )
 
 
@@ -99,7 +173,7 @@ async def my_reports(
 ):
     uid = current_user["uid"]
     rows = await db.lost_found_reports.find({"author_uid": uid, "status": {"$ne": "hidden"}}).sort("created_at", -1).to_list(100)
-    return LostFoundPage(items=[_out(row, uid, include_phone=True) for row in rows], has_more=False)
+    return LostFoundPage(items=[_out(row, uid, include_phone=True) for row in rows], has_more=False, total=len(rows))
 
 
 @router.post("/lost-found", response_model=LostFoundOut, status_code=201)
@@ -110,8 +184,11 @@ async def create_report(
 ):
     _complete(body)
     now = datetime.now(timezone.utc)
+    payload = body.model_dump()
+    if not payload.get("pet_name"):
+        payload["pet_name"] = payload.get("title") or ""
     doc = {
-        **body.model_dump(),
+        **payload,
         "author_uid": current_user["uid"],
         "status": "open",
         "created_at": now,
@@ -180,7 +257,7 @@ async def admin_list(
         query["status"] = status
     rows = await db.lost_found_reports.find(query).sort("created_at", -1).to_list(200)
     uid = current_user["uid"]
-    return LostFoundPage(items=[_out(row, uid, include_phone=True) for row in rows], has_more=False)
+    return LostFoundPage(items=[_out(row, uid, include_phone=True) for row in rows], has_more=False, total=len(rows))
 
 
 @admin_router.post("/admin/lost-found/{report_id}/hide", response_model=LostFoundOut)
