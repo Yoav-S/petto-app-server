@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 import uuid
 from urllib.parse import quote, unquote, urlparse
 
@@ -207,6 +208,62 @@ def delete_business_images(business_id: str) -> None:
                 logger.warning("Failed deleting storage blob %s: %s", blob.name, exc)
     except Exception as exc:  # noqa: BLE001 — cleanup must not block business deletion
         logger.error("Business image cleanup failed for %s: %s", business_id, exc)
+
+
+_LOST_FOUND_FILE = re.compile(r"^[0-9]+-[a-z0-9]+\.(jpg|jpeg)$")
+_MAX_LOST_FOUND_BYTES = 5 * 1024 * 1024
+
+
+def lost_found_object_name(uid: str, url: str) -> str | None:
+    """Return users/{uid}/lost-found/{file} when the URL is that owner's JPEG."""
+    if not uid or not url.startswith("https://"):
+        return None
+    parsed = urlparse(url)
+    host = (parsed.netloc or "").lower()
+    bucket = settings.firebase_storage_bucket
+    allowed_hosts = {"firebasestorage.googleapis.com", "storage.googleapis.com"}
+    if bucket:
+        allowed_hosts.add(f"{bucket}.firebasestorage.app")
+        allowed_hosts.add(bucket)
+    if host not in allowed_hosts:
+        return None
+
+    name = ""
+    if "/o/" in parsed.path:
+        name = unquote(parsed.path.split("/o/", 1)[1])
+    elif bucket and parsed.path.startswith(f"/{bucket}/"):
+        name = unquote(parsed.path[len(bucket) + 2 :])
+    if not name or ".." in name or name.startswith("/"):
+        return None
+    prefix = f"users/{uid}/lost-found/"
+    if not name.startswith(prefix):
+        return None
+    file_name = name[len(prefix) :]
+    if not _LOST_FOUND_FILE.fullmatch(file_name):
+        return None
+    return name
+
+
+def read_lost_found_image(uid: str, url: str) -> bytes:
+    """Download one Lost & Found photo that belongs to this user. Fail closed."""
+    from firebase_admin import storage
+
+    name = lost_found_object_name(uid, url)
+    bucket_name = settings.firebase_storage_bucket
+    if not name or not bucket_name or _app is None:
+        raise ValueError("invalid lost found photo")
+    blob = storage.bucket(bucket_name, app=_app).blob(name)
+    blob.reload()
+    size = int(blob.size or 0)
+    content_type = (blob.content_type or "").split(";")[0].strip().lower()
+    if size <= 0 or size >= _MAX_LOST_FOUND_BYTES or content_type not in {"image/jpeg", "image/jpg"}:
+        raise ValueError("invalid lost found photo")
+    content = blob.download_as_bytes()
+    if len(content) != size and len(content) >= _MAX_LOST_FOUND_BYTES:
+        raise ValueError("invalid lost found photo")
+    if len(content) <= 0 or len(content) >= _MAX_LOST_FOUND_BYTES:
+        raise ValueError("invalid lost found photo")
+    return content
 
 
 def delete_auth_user(uid: str) -> None:

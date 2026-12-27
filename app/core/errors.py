@@ -49,6 +49,7 @@ class ErrorCode(StrEnum):
     GEO_UNAVAILABLE = "geo_unavailable"
     SERVICE_AREA_ONE_LOCATION = "service_area_one_location"
     LOST_FOUND_INVALID = "lost_found_invalid"
+    LOST_FOUND_PHOTO_INVALID = "lost_found_photo_invalid"
 
 
 def raise_api_error_with(

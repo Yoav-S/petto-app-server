@@ -10,7 +10,9 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from app.core.config import settings
 from app.core.database import get_database
 from app.core.errors import ErrorCode, raise_api_error
+from app.core.firebase import read_lost_found_image
 from app.core.utils import is_valid_object_id
+from app.images import identify_image
 from app.middleware.auth import get_current_user
 from app.models.lost_found import (
     LostFoundOut,
@@ -92,6 +94,22 @@ def _complete(body: LostFoundWrite) -> None:
         raise_api_error(400, ErrorCode.LOST_FOUND_INVALID)
     if body.seen_at is None:
         raise_api_error(400, ErrorCode.LOST_FOUND_INVALID)
+
+
+def _assert_safe_photos(uid: str, photos: list[str]) -> None:
+    """Accept only this user's re-encoded JPEGs, under 5MB, with real image bytes."""
+    if not photos or len(photos) > 5:
+        raise_api_error(400, ErrorCode.LOST_FOUND_PHOTO_INVALID)
+    for url in photos:
+        try:
+            content = read_lost_found_image(uid, url)
+        except Exception:
+            raise_api_error(400, ErrorCode.LOST_FOUND_PHOTO_INVALID)
+        identified = identify_image(content)
+        if identified is None or identified[0] != "image/jpeg":
+            raise_api_error(400, ErrorCode.LOST_FOUND_PHOTO_INVALID)
+        if content[:3] != b"\xff\xd8\xff":
+            raise_api_error(400, ErrorCode.LOST_FOUND_PHOTO_INVALID)
 
 
 async def _report_or_404(db: AsyncIOMotorDatabase, report_id: str) -> dict:
@@ -183,6 +201,7 @@ async def create_report(
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     _complete(body)
+    _assert_safe_photos(current_user["uid"], body.photos)
     now = datetime.now(timezone.utc)
     payload = body.model_dump()
     if not payload.get("pet_name"):
