@@ -1309,8 +1309,16 @@ async def create_business(
     owner_email = (current_user.get("email") or "").strip().lower() or None
     already = await db.businesses.find_one({"owner_uid": uid})
     if already is None:
-        member = await db.business_members.find_one({"user_id": uid, "role": "owner"})
-        already = member
+        members = await db.business_members.find({"user_id": uid, "role": "owner"}).to_list(None)
+        for member in members:
+            business_id = str(member.get("business_id") or "")
+            doc = None
+            if ObjectId.is_valid(business_id):
+                doc = await db.businesses.find_one({"_id": ObjectId(business_id)})
+            if doc is not None:
+                already = doc
+                break
+            await db.business_members.delete_one({"_id": member["_id"]})
     if already:
         raise_api_error(409, ErrorCode.BUSINESS_EXISTS)
     await _ensure_unique_name(db, body.name)

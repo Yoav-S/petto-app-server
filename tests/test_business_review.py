@@ -99,6 +99,26 @@ def test_onboarding_creates_a_draft_with_an_owner_seat(client, mock_db):
     assert second.json()["detail"]["code"] == "business_exists"
 
 
+def test_orphan_owner_seat_does_not_block_onboarding(client, mock_db):
+    asyncio.run(
+        mock_db.business_members.insert_one(
+            {
+                "business_id": str(ObjectId()),
+                "user_id": USER_A_UID,
+                "email": "uid_user_a@test.com",
+                "role": "owner",
+                "location_id": None,
+            }
+        )
+    )
+    created = client.post("/api/v1/businesses", json=_details(name="Fresh Clinic"), headers=HEADERS_A)
+    assert created.status_code == 201, created.text
+    mine = client.get("/api/v1/businesses/mine", headers=HEADERS_A)
+    assert mine.json()["business"]["id"] == created.json()["id"]
+    leftover = asyncio.run(mock_db.business_members.find_one({"user_id": USER_A_UID, "business_id": {"$ne": created.json()["id"]}}))
+    assert leftover is None
+
+
 def test_onboarding_allows_an_empty_phone(client):
     created = client.post("/api/v1/businesses", json=_details(name="Quiet Clinic", phone=[]), headers=HEADERS_A)
     assert created.status_code == 201, created.text
