@@ -171,6 +171,41 @@ class BusinessDetails(BaseModel):
         return clean_instagram(value)
 
 
+class WalkerRegister(BaseModel):
+    """Short dog-walker signup. Name, a callable phone, and the city they cover."""
+
+    name: str = Field(min_length=1, max_length=200)
+    phone: list[str]
+    city: str = Field(min_length=1, max_length=120)
+    districts: list[str] = Field(default_factory=list)
+    radius_km: Optional[float] = Field(default=None, ge=0, le=500)
+    description: Optional[str] = Field(default=None, max_length=2000)
+    locale: Optional[Locale] = None
+
+    @field_validator("phone")
+    @classmethod
+    def phone_required(cls, value: list[str]) -> list[str]:
+        return clean_phone_list(value, required=True)
+
+    @field_validator("city")
+    @classmethod
+    def city_required(cls, value: str) -> str:
+        city = value.strip()
+        if not city:
+            raise ValueError("city")
+        return city
+
+    @field_validator("districts")
+    @classmethod
+    def districts_clean(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            text = item.strip() if isinstance(item, str) else ""
+            if text and text not in cleaned:
+                cleaned.append(text)
+        return cleaned
+
+
 class ServiceWrite(BaseModel):
     """One category at a branch with its own hours. `id` keeps an existing service's identity."""
 
@@ -608,6 +643,8 @@ class BusinessPlace(BaseModel):
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     location_model: LocationModel = "physical_location"
+    phone: list[str] = Field(default_factory=list)
+    service_area: Optional[ServiceAreaInfo] = None
 
 
 class BusinessPlacePage(BaseModel):

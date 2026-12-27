@@ -893,7 +893,14 @@ def branch_missing(branch: dict, business: dict | None = None) -> list[str]:
     elif not all(hours_complete(service["opening_hours"]) for service in services):
         missing.append("hours")
     # A listing card needs a picture: the business logo, or this branch's photo.
-    if text((business or {}).get("source")) != "admin" and not logo(business or {}) and not clean_photo(branch.get("photo")):
+    # Dog walkers can go live with the placeholder until they add a photo.
+    walker_only = bool(services) and all(service.get("category") == "dog_walker" for service in services)
+    if (
+        not walker_only
+        and text((business or {}).get("source")) != "admin"
+        and not logo(business or {})
+        and not clean_photo(branch.get("photo"))
+    ):
         missing.append("photo")
     return missing
 

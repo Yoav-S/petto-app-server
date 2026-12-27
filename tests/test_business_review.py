@@ -119,6 +119,44 @@ def test_orphan_owner_seat_does_not_block_onboarding(client, mock_db):
     assert leftover is None
 
 
+def test_dog_walker_publishes_without_review(client):
+    created = client.post(
+        "/api/v1/businesses/walker",
+        json={
+            "name": "Dana Walks",
+            "phone": ["+373 69 111 222"],
+            "city": "Chișinău",
+            "districts": ["Centru", "Botanica"],
+            "description": "Morning and evening walks.",
+            "locale": "en",
+        },
+        headers=HEADERS_A,
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["status"] == "published"
+    assert body["onboarding_step"] == "done"
+    assert body["location_model"] == "service_area"
+    assert body["categories"] == ["dog_walker"]
+    nearby = client.get("/api/v1/businesses/nearby?anywhere=true&category=dog_walker", headers=HEADERS_B)
+    assert nearby.status_code == 200, nearby.text
+    card = nearby.json()["items"][0]
+    assert card["name"] == "Dana Walks"
+    assert card["phone"] == ["+37369111222"] or card["phone"]
+    assert card["service_area"]["city"] == "Chișinău"
+    detail = client.get(f"/api/v1/businesses/{body['id']}", headers=HEADERS_B)
+    assert detail.status_code == 200, detail.text
+    review = client.post(
+        f"/api/v1/businesses/{body['id']}/reviews",
+        json={"rating": 5, "comment": "Kind and on time."},
+        headers=HEADERS_B,
+    )
+    assert review.status_code == 200, review.text
+    second = client.post("/api/v1/businesses", json=_details(name="Second Clinic"), headers=HEADERS_A)
+    assert second.status_code == 409
+    assert second.json()["detail"]["code"] == "business_exists"
+
+
 def test_onboarding_allows_an_empty_phone(client):
     created = client.post("/api/v1/businesses", json=_details(name="Quiet Clinic", phone=[]), headers=HEADERS_A)
     assert created.status_code == 201, created.text

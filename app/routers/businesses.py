@@ -89,6 +89,9 @@ from app.models.business import (
     ReviewReportWrite,
     ReviewWrite,
     TeamInvite,
+    WalkerRegister,
+    OpeningHours,
+    ServiceWrite,
 )
 
 logger = logging.getLogger("petto")
@@ -749,6 +752,12 @@ async def nearby_businesses(
                     latitude=None if service_area else (pair[0] if pair else None),
                     longitude=None if service_area else (pair[1] if pair else None),
                     location_model=location_model,
+                    phone=docs.phones(doc.get("phone")) if service_area else [],
+                    service_area=(
+                        ServiceAreaInfo(**area)
+                        if service_area and (area := docs.service_area_doc(doc.get("service_area"), city_fallback=docs.text(branch.get("city")) or docs.text(doc.get("city"))))
+                        else None
+                    ),
                     **docs.card_schedule(branch, doc, category=category),
                 )
             )
@@ -1296,6 +1305,31 @@ async def block_review_author(
 # ---------------------------------------------------------------------------
 
 
+async def _account_business(db: AsyncIOMotorDatabase, uid: str, email: str | None) -> dict | None:
+    """The one business this email may own. Extra coverage is a branch, not a second listing."""
+    found = await db.businesses.find_one({"owner_uid": uid})
+    if found:
+        return found
+    if email:
+        found = await db.businesses.find_one({"owner_email": email})
+        if found:
+            return found
+    clauses: list[dict] = [{"user_id": uid, "role": "owner"}]
+    if email:
+        clauses.append({"email": email, "role": "owner"})
+    members = await db.business_members.find({"$or": clauses}).to_list(None)
+    for member in members:
+        business_id = str(member.get("business_id") or "")
+        if not ObjectId.is_valid(business_id):
+            await db.business_members.delete_one({"_id": member["_id"]})
+            continue
+        doc = await db.businesses.find_one({"_id": ObjectId(business_id)})
+        if doc is not None:
+            return doc
+        await db.business_members.delete_one({"_id": member["_id"]})
+    return None
+
+
 @router.post("/businesses", response_model=BusinessOut, status_code=201)
 async def create_business(
     body: BusinessDetails,
@@ -1307,19 +1341,7 @@ async def create_business(
         raise_api_error(403, ErrorCode.UNAUTHORIZED)
     uid = current_user["uid"]
     owner_email = (current_user.get("email") or "").strip().lower() or None
-    already = await db.businesses.find_one({"owner_uid": uid})
-    if already is None:
-        members = await db.business_members.find({"user_id": uid, "role": "owner"}).to_list(None)
-        for member in members:
-            business_id = str(member.get("business_id") or "")
-            doc = None
-            if ObjectId.is_valid(business_id):
-                doc = await db.businesses.find_one({"_id": ObjectId(business_id)})
-            if doc is not None:
-                already = doc
-                break
-            await db.business_members.delete_one({"_id": member["_id"]})
-    if already:
+    if await _account_business(db, uid, owner_email):
         raise_api_error(409, ErrorCode.BUSINESS_EXISTS)
     await _ensure_unique_name(db, body.name)
     now = datetime.now(timezone.utc)
@@ -1336,6 +1358,66 @@ async def create_business(
     doc["_id"] = result.inserted_id
     await _upsert_owner_member(db, doc, uid, owner_email, now)
     await docs.record_event(db, business=doc, kind="business_created", audience="admins", actor=_actor(current_user))
+    return await _full_out(db, doc)
+
+
+@router.post("/businesses/walker", response_model=BusinessOut, status_code=201)
+async def register_walker(
+    body: WalkerRegister,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Dog walkers publish at once. No admin review: the listing is a person and a coverage area."""
+    if _is_admin(current_user):
+        raise_api_error(403, ErrorCode.UNAUTHORIZED)
+    uid = current_user["uid"]
+    owner_email = (current_user.get("email") or "").strip().lower() or None
+    if await _account_business(db, uid, owner_email):
+        raise_api_error(409, ErrorCode.BUSINESS_EXISTS)
+    await _ensure_unique_name(db, body.name)
+    now = datetime.now(timezone.utc)
+    person = await db.users.find_one({"firebase_uid": uid}) or {}
+    locale = body.locale or docs.text(person.get("locale")).lower()[:2] or "en"
+    details = BusinessDetails(
+        name=body.name,
+        phone=body.phone,
+        description=body.description,
+        locale=locale if locale in {"en", "ro", "ru", "he"} else "en",
+        onboarding_step="done",
+    )
+    doc = docs.build_business(
+        details, status="published", source="owner", now=now,
+        owner_uid=uid, owner_email=owner_email, locale=details.locale or "en",
+    )
+    doc["location_model"] = "service_area"
+    doc["service_area"] = docs.service_area_doc(
+        {"city": body.city, "districts": body.districts, "radius_km": body.radius_km},
+        city_fallback=body.city,
+    )
+    doc["reviewed_at"] = now
+    try:
+        result = await db.businesses.insert_one(doc)
+    except DuplicateKeyError:
+        raise_api_error(409, ErrorCode.BUSINESS_NAME_TAKEN)
+    doc["_id"] = result.inserted_id
+    branch_body = BranchWrite(
+        city=body.city,
+        services=[ServiceWrite(category="dog_walker", opening_hours=OpeningHours(provided=False))],
+        phone=body.phone,
+        location_model="service_area",
+        service_area=ServiceAreaInfo(city=body.city, districts=body.districts, radius_km=body.radius_km),
+    )
+    branch = _build_branch_or_400(doc, branch_body, status="published", source="owner", now=now, is_main=True)
+    for service in branch.get("services") or []:
+        service["status"] = "published"
+        service["visible"] = True
+    branch["status"] = "published"
+    branch["reviewed_at"] = now
+    inserted = await db.business_locations.insert_one(branch)
+    branch["_id"] = inserted.inserted_id
+    await _upsert_owner_member(db, doc, uid, owner_email, now)
+    await docs.sync_business(db, doc)
+    await docs.record_event(db, business=doc, branch=branch, kind="business_published", audience="owner", actor=_actor(current_user))
     return await _full_out(db, doc)
 
 
@@ -2865,6 +2947,9 @@ async def _respond_invitation(invitation_id: str, current_user: dict, db: AsyncI
         uid = current_user["uid"]
         role = invite.get("role") if invite.get("role") in _ROLES else "worker"
         if role == "owner":
+            owned = await _account_business(db, uid, email)
+            if owned and str(owned["_id"]) != str(business["_id"]):
+                raise_api_error(409, ErrorCode.BUSINESS_EXISTS)
             await _upsert_owner_member(db, business, uid, email, now)
             if not business.get("owner_uid"):
                 person = await db.users.find_one({"firebase_uid": uid}) or {}
